@@ -1,0 +1,26 @@
+/*
+ * Sesame on the PC (native_sim): no "servos" node, so the servos are
+ * only logged. The display is a dummy without a window.
+ *
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
+/ {
+	chosen {
+		zephyr,display = &dummy_oled;
+	};
+
+	dummy_oled: dummy_oled {
+		compatible = "zephyr,dummy-dc";
+		width = <128>;
+		height = <64>;
+	};
+};
+
+&sdl_dc {
+	status = "disabled";
+};
+
+&input_sdl_touch {
+	status = "disabled";
+};

@@ -1,0 +1,22 @@
+# SPDX-License-Identifier: Apache-2.0
+
+description: |
+  The 8 servos of the Sesame robot. The order of the entries in "pwms"
+  matches enum servo_id: R1 R2 L1 L2 R4 R3 L3 L4.
+
+compatible: "sesame,servos"
+
+properties:
+  pwms:
+    type: phandle-array
+    required: true
+
+  min-pulse:
+    type: int
+    required: true
+    description: Pulse width in nanoseconds for 0 degrees
+
+  max-pulse:
+    type: int
+    required: true
+    description: Pulse width in nanoseconds for 180 degrees
