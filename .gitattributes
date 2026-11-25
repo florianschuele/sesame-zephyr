@@ -1,0 +1,5 @@
+# Scripts are run from WSL/Linux as well: keep their line endings as LF
+# on every platform, whatever core.autocrlf says.
+* text=auto
+*.sh text eol=lf
+*.py text eol=lf

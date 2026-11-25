@@ -1,5 +1,7 @@
 # Sesame on Zephyr
 
+[![CI](https://github.com/schuele-embedded/sesame-zephyr/actions/workflows/ci.yml/badge.svg)](https://github.com/schuele-embedded/sesame-zephyr/actions/workflows/ci.yml)
+
 Port of the [Sesame robot firmware](https://github.com/dorianborian/sesame-robot) from Arduino
 to Zephyr, split into independent modules that talk to each other only via zbus.
 
@@ -109,7 +111,7 @@ west blobs fetch hal_espressif
 
 ## Building
 
-Tested with Zephyr `main` (4.5.99) and Zephyr SDK 1.0.1 (toolchains
+Tested with Zephyr `main` (4.5.99, the exact revision is in `west.yml`) and Zephyr SDK 1.0.1 (toolchains
 `xtensa-espressif_esp32s2_zephyr-elf`, and for the distro boards `..._esp32s3_...` /
 `..._esp32_...`). All targets build without warnings.
 
@@ -166,6 +168,11 @@ runs everything that can be checked without a robot:
 | Pure functions: URL and JSON parsing, DNS responses, text over the face, name tables | `tests/unit` | ztest on `native_sim` |
 | System, motion and display working together over the channels, with recorded servos | `tests/integration` | ztest on `native_sim`, in simulated time: minutes of movement take a second |
 | HTTP interface against the behaviour of the original, including scanning and joining networks | `tools/check_http_api.py` | the application on `native_sim` |
+
+The same runs on GitHub for every push to `main` and every pull request
+(`.github/workflows/ci.yml`), together with a build of the firmware for the S2 Mini and the
+three distro boards with warnings treated as errors. The firmware files are attached to
+each run as artifacts. The Zephyr revision used there is pinned in `west.yml`.
 
 Separately:
 

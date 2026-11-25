@@ -1,0 +1,97 @@
+# SPDX-License-Identifier: Apache-2.0
+
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+# A newer commit on the same branch makes the running check pointless.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    name: Tests on native_sim
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          path: sesame-zephyr
+
+      - uses: ./sesame-zephyr/.github/actions/setup
+
+      # Unit and integration tests, then the HTTP interface of the running
+      # application against the behaviour of the original.
+      - name: Run tests
+        run: sesame-zephyr/tools/run_tests.sh
+
+      - name: Keep the logs
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: test-logs
+          path: |
+            /tmp/sesame-tests/sim.log
+            /tmp/sesame-tests/twister/twister.log
+            /tmp/sesame-tests/twister/twister_report.xml
+            /tmp/sesame-tests/twister/**/handler.log
+            /tmp/sesame-tests/twister/**/build.log
+          if-no-files-found: ignore
+
+  build:
+    name: Firmware for ${{ matrix.name }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: S2 Mini
+            artifact: s2-mini
+            board: esp32s2_lolin_mini
+            toolchain: xtensa-espressif_esp32s2_zephyr-elf
+          - name: Distro Board V3
+            artifact: distro-v3
+            board: esp32s3_devkitc/esp32s3/procpu
+            toolchain: xtensa-espressif_esp32s3_zephyr-elf
+          - name: Distro Board V2
+            artifact: distro-v2
+            board: esp32s3_devkitc/esp32s3/procpu
+            toolchain: xtensa-espressif_esp32s3_zephyr-elf
+            args: -DEXTRA_DTC_OVERLAY_FILE=boards/sesame_distro_v2.overlay
+          - name: Distro Board V1
+            artifact: distro-v1
+            board: esp32_devkitc/esp32/procpu
+            toolchain: xtensa-espressif_esp32_zephyr-elf
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          path: sesame-zephyr
+
+      - uses: ./sesame-zephyr/.github/actions/setup
+        with:
+          toolchains: ${{ matrix.toolchain }}
+
+      - name: Build
+        run: >
+          west build -b ${{ matrix.board }} -d build sesame-zephyr --
+          -DCONFIG_COMPILER_WARNINGS_AS_ERRORS=y ${{ matrix.args }}
+
+      - name: Keep the firmware
+        uses: actions/upload-artifact@v4
+        with:
+          name: sesame-${{ matrix.artifact }}
+          path: |
+            build/zephyr/zephyr.bin
+            build/zephyr/zephyr.elf
+            build/zephyr/zephyr.map
+            build/zephyr/.config
+            build/zephyr/zephyr.dts

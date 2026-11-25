@@ -1,0 +1,36 @@
+# SPDX-License-Identifier: Apache-2.0
+#
+# West manifest: the Zephyr revision this application is built and tested
+# with, and the modules it needs. Used by the CI, and for a workspace of
+# your own:
+#
+#   mkdir sesame-ws && cd sesame-ws
+#   git clone https://github.com/schuele-embedded/sesame-zephyr
+#   west init -l sesame-zephyr
+#   west update --narrow -o=--depth=1
+#   west blobs fetch hal_espressif
+#
+# The application also builds in any other Zephyr workspace of a matching
+# version; this file is then not used.
+
+manifest:
+  self:
+    path: sesame-zephyr
+
+  remotes:
+    - name: zephyrproject-rtos
+      url-base: https://github.com/zephyrproject-rtos
+
+  projects:
+    - name: zephyr
+      remote: zephyrproject-rtos
+      # main, 4.5.99 (v4.5.0-3834-gfbe7a22abedf)
+      revision: fbe7a22abedfb04820714736a8038bb6af8c9751
+      import:
+        # Only what the Wi-Fi driver of the ESP32 family pulls in.
+        name-allowlist:
+          - hal_espressif
+          - mbedtls
+          - tf-psa-crypto
+          - tf-psa-crypto-drivers
+          - mldsa-native

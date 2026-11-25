@@ -1,0 +1,88 @@
+# SPDX-License-Identifier: Apache-2.0
+
+name: Set up Zephyr
+description: >
+  West workspace with the Zephyr revision from west.yml around the
+  application, which has to be checked out to "sesame-zephyr". Optionally
+  the Zephyr SDK with the given toolchains.
+
+inputs:
+  toolchains:
+    description: >
+      GNU toolchains of the Zephyr SDK to install, separated by spaces, e.g.
+      "xtensa-espressif_esp32s2_zephyr-elf". Empty: no SDK, the compiler of
+      the host is used (native_sim).
+    default: ""
+  sdk-version:
+    description: Version of the Zephyr SDK
+    default: "1.0.1"
+
+runs:
+  using: composite
+  steps:
+    - name: Install host packages
+      shell: bash
+      run: |
+        sudo apt-get update
+        sudo apt-get install -y --no-install-recommends \
+          ninja-build gperf device-tree-compiler gcc-multilib g++-multilib wget xz-utils
+
+    - uses: actions/setup-python@v5
+      with:
+        python-version: "3.12"
+
+    - name: Install west
+      shell: bash
+      run: pip install west
+
+    # Zephyr and the modules are large and change only with west.yml.
+    - name: Cache Zephyr and modules
+      uses: actions/cache@v4
+      with:
+        path: |
+          zephyr
+          modules
+        key: west-${{ hashFiles('sesame-zephyr/west.yml') }}
+
+    - name: Fetch Zephyr and modules
+      shell: bash
+      run: |
+        west init -l sesame-zephyr
+        west update --narrow -o=--depth=1
+        west blobs fetch hal_espressif
+
+    - name: Install Python packages of Zephyr and the modules
+      shell: bash
+      run: west packages pip --install
+
+    - name: Cache Zephyr SDK
+      if: inputs.toolchains != ''
+      id: sdk-cache
+      uses: actions/cache@v4
+      with:
+        path: ~/zephyr-sdk-${{ inputs.sdk-version }}
+        key: zephyr-sdk-${{ inputs.sdk-version }}-${{ runner.os }}-${{ inputs.toolchains }}
+
+    - name: Install Zephyr SDK
+      if: inputs.toolchains != '' && steps.sdk-cache.outputs.cache-hit != 'true'
+      shell: bash
+      run: |
+        cd ~
+        wget -q https://github.com/zephyrproject-rtos/sdk-ng/releases/download/v${{ inputs.sdk-version }}/zephyr-sdk-${{ inputs.sdk-version }}_linux-x86_64_minimal.tar.xz
+        tar xf zephyr-sdk-${{ inputs.sdk-version }}_linux-x86_64_minimal.tar.xz
+        rm zephyr-sdk-${{ inputs.sdk-version }}_linux-x86_64_minimal.tar.xz
+        cd zephyr-sdk-${{ inputs.sdk-version }}
+        args=""
+        for toolchain in ${{ inputs.toolchains }}; do
+          args="$args -t $toolchain"
+        done
+        ./setup.sh $args
+
+    - name: Select the toolchain
+      shell: bash
+      run: |
+        if [ -n "${{ inputs.toolchains }}" ]; then
+          echo "ZEPHYR_SDK_INSTALL_DIR=$HOME/zephyr-sdk-${{ inputs.sdk-version }}" >> "$GITHUB_ENV"
+        else
+          echo "ZEPHYR_TOOLCHAIN_VARIANT=host" >> "$GITHUB_ENV"
+        fi
