@@ -5,6 +5,7 @@
  */
 
 #include <string.h>
+#include <strings.h>
 #include <zephyr/sys/util.h>
 #include <sesame/protocol.h>
 
@@ -60,7 +61,23 @@ const char *face_name(enum face_id face)
 int face_from_name(const char *name)
 {
 	for (int i = 0; i < FACE_COUNT; i++) {
-		if (strcmp(name, face_names[i]) == 0) {
+		/* The original compares with equalsIgnoreCase(). */
+		if (strcasecmp(name, face_names[i]) == 0) {
+			return i;
+		}
+	}
+	return -1;
+}
+
+int servo_from_name(const char *name)
+{
+	static const char *const names[SERVO_COUNT] = {
+		[SERVO_R1] = "R1", [SERVO_R2] = "R2", [SERVO_L1] = "L1", [SERVO_L2] = "L2",
+		[SERVO_R4] = "R4", [SERVO_R3] = "R3", [SERVO_L3] = "L3", [SERVO_L4] = "L4",
+	};
+
+	for (int i = 0; i < SERVO_COUNT; i++) {
+		if (strcmp(name, names[i]) == 0) {
 			return i;
 		}
 	}

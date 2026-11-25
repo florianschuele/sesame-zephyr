@@ -1,0 +1,136 @@
+# SPDX-License-Identifier: Apache-2.0
+
+mainmenu "Sesame"
+
+# The original announces itself as sesame-robot.local.
+config NET_HOSTNAME
+	default "sesame-robot"
+
+menu "Sesame robot"
+
+config SESAME_AP_SSID
+	string "Name of the robot's own Wi-Fi network"
+	default "Sesame-Controller"
+	help
+	  As in the original (AP_SSID). Also shown on the display.
+
+config SESAME_AP_PSK
+	string "Password of the robot's own Wi-Fi network"
+	default "12345678"
+	help
+	  As in the original (AP_PASS). At least 8 characters, empty for an
+	  open network. Also shown on the display.
+
+config SESAME_AP_IP
+	string "IPv4 address of the robot in its own Wi-Fi network"
+	default "192.168.4.1"
+	help
+	  The network is always a /24. The captive portal answers every name
+	  lookup with this address.
+
+config SESAME_WIFI
+	bool "Wi-Fi access point and station"
+	default y
+	depends on WIFI
+	select NET_MGMT
+	select NET_MGMT_EVENT
+	select NET_MGMT_EVENT_INFO
+	select NET_DHCPV4
+	select NET_DHCPV4_SERVER
+	imply MDNS_RESPONDER
+	imply DNS_SD
+	help
+	  Opens the access point, optionally joins an existing network and
+	  handles the scan and join requests of the web interface.
+
+if SESAME_WIFI
+
+config SESAME_WIFI_SSID
+	string "Network to join at startup"
+	default ""
+	help
+	  As NETWORK_SSID / ENABLE_NETWORK_MODE in the original. Empty: only
+	  the access point is started. Networks joined through the web
+	  interface are not stored, as in the original.
+
+config SESAME_WIFI_PSK
+	string "Password of the network to join at startup"
+	default ""
+
+endif # SESAME_WIFI
+
+config SESAME_HTTP
+	bool "HTTP API and web interface"
+	default y
+	depends on NETWORKING
+	select HTTP_SERVER
+	select HTTP_PARSER
+	select HTTP_PARSER_URL
+	help
+	  The HTTP interface of the original: /cmd, /getSettings,
+	  /setSettings, /api/status, /api/command, /api/wifi/* and the
+	  controller page.
+
+config SESAME_HTTP_PORT
+	int "TCP port of the HTTP server"
+	default 80
+	depends on SESAME_HTTP
+
+config SESAME_CAPTIVE_DNS
+	bool "Captive portal: answer every DNS query with the robot's address"
+	default y if SESAME_WIFI
+	depends on NETWORKING
+	help
+	  Phones and laptops that join the robot's network then open the
+	  controller page on their own.
+
+config SESAME_CAPTIVE_DNS_PORT
+	int "UDP port of the captive portal DNS server"
+	default 53
+	depends on SESAME_CAPTIVE_DNS
+
+config SESAME_SHELL_LEGACY
+	bool "Serial commands of the original (rn wf, 0 90, all 90, st ...)"
+	default y
+	depends on SHELL
+	help
+	  Registers the commands of the Arduino serial CLI next to the
+	  "sesame" command, so the instructions of the original still work.
+
+endmenu
+
+# Defaults of Zephyr options that follow from the above, so that a board
+# only has to enable its Wi-Fi node in the devicetree.
+
+config WIFI
+	default y if DT_HAS_ESPRESSIF_ESP32_WIFI_ENABLED
+
+if SESAME_WIFI
+
+# Access point and station at the same time
+choice WIFI_USAGE_MODE
+	default WIFI_USAGE_MODE_STA_AP
+endchoice
+
+config WIFI_NM
+	default y
+
+config NET_IF_MAX_IPV4_COUNT
+	default 2
+
+config NET_DHCPV4_SERVER_ADDR_COUNT
+	default 8
+
+# Clients of the access point ask the robot for every name
+config NET_DHCPV4_SERVER_OPTION_DNS_ADDRESS
+	default SESAME_AP_IP if SESAME_CAPTIVE_DNS
+
+config NET_MGMT_EVENT_STACK_SIZE
+	default 4096
+
+config NET_MGMT_EVENT_QUEUE_SIZE
+	default 16
+
+endif # SESAME_WIFI
+
+source "Kconfig.zephyr"

@@ -6,12 +6,16 @@
  * the face then blinks on its own at random intervals, sometimes
  * twice – as in the original.
  *
- * The thread always sleeps until the next event (next frame,
- * next blink or new message). No polling.
+ * On request (overlay_chan) the text from info_text_chan scrolls over the
+ * top of the face – the network information of the original.
+ *
+ * The thread always sleeps until the next event (next frame, next blink,
+ * next scroll step or new message). No polling.
  *
  * SPDX-License-Identifier: Apache-2.0
  */
 
+#include <string.h>
 #include <zephyr/kernel.h>
 #include <zephyr/device.h>
 #include <zephyr/drivers/display.h>
@@ -20,11 +24,13 @@
 
 #include <sesame/channels.h>
 #include "face_bitmaps.h"
+#include "font5x7.h"
 
 LOG_MODULE_REGISTER(display, LOG_LEVEL_INF);
 
 ZBUS_MSG_SUBSCRIBER_DEFINE(display_sub);
 ZBUS_CHAN_ADD_OBS(face_chan, display_sub, 3);
+ZBUS_CHAN_ADD_OBS(overlay_chan, display_sub, 3);
 
 #define NEVER INT64_MAX
 
@@ -59,7 +65,25 @@ static uint32_t rnd_range(uint32_t min, uint32_t max)
 	return min + rnd_state % (max - min);
 }
 
-static void show(const uint8_t *frame)
+/* Text overlay: as in the original a black bar of 10 rows at the top with
+ * the text in it, moving 2 pixels to the left every 150 ms.
+ */
+#define OVERLAY_ROWS      10
+#define OVERLAY_TEXT_ROW  1
+#define OVERLAY_STEP_PX   2
+#define OVERLAY_STEP_MS   150
+
+static struct {
+	bool active;
+	int pos; /* pixels the text has moved to the left */
+	int64_t next_step;
+	size_t len;
+	struct info_text_msg info;
+} overlay;
+
+static const uint8_t *shown; /* frame on screen, NULL = nothing shown yet */
+
+static void write_frame(const uint8_t *frame)
 {
 	const struct display_buffer_descriptor desc = {
 		.buf_size = FACE_FRAME_BYTES,
@@ -71,6 +95,97 @@ static void show(const uint8_t *frame)
 	if (dev_ok) {
 		display_write(dev, 0, 0, &desc, frame);
 	}
+}
+
+/* Puts the bar with the text over the frame. The frames are in page format
+ * (one byte = 8 pixels vertically, bit 0 at the top), just like the font, so
+ * a column of a character is a single shifted byte in page 0.
+ */
+static void overlay_compose(uint8_t *fb)
+{
+	BUILD_ASSERT(OVERLAY_ROWS > 8 && OVERLAY_ROWS < 16 && OVERLAY_TEXT_ROW + 7 <= 8);
+
+	memset(fb, 0, FACE_WIDTH);
+	for (int x = 0; x < FACE_WIDTH; x++) {
+		fb[FACE_WIDTH + x] &= (uint8_t)~BIT_MASK(OVERLAY_ROWS - 8);
+	}
+
+	/* Only the characters that are at least partly visible. */
+	for (size_t i = overlay.pos / FONT_ADVANCE; i < overlay.len; i++) {
+		int x0 = (int)i * FONT_ADVANCE - overlay.pos;
+		uint8_t c = overlay.info.text[i];
+
+		if (x0 >= FACE_WIDTH) {
+			break;
+		}
+		if (c < FONT_FIRST || c > FONT_LAST) {
+			c = '?';
+		}
+		for (int col = 0; col < FONT_WIDTH; col++) {
+			int x = x0 + col;
+
+			if (x >= 0 && x < FACE_WIDTH) {
+				fb[x] = font5x7[c - FONT_FIRST][col] << OVERLAY_TEXT_ROW;
+			}
+		}
+	}
+}
+
+static void show(const uint8_t *frame)
+{
+	static uint8_t fb[FACE_FRAME_BYTES];
+
+	shown = frame;
+	if (!overlay.active) {
+		if (frame != NULL) {
+			write_frame(frame);
+		}
+		return;
+	}
+
+	if (frame != NULL) {
+		memcpy(fb, frame, sizeof(fb));
+	} else {
+		memset(fb, 0, sizeof(fb));
+	}
+	overlay_compose(fb);
+	write_frame(fb);
+}
+
+static void overlay_set(bool on, int64_t now)
+{
+	if (on) {
+		zbus_chan_read(&info_text_chan, &overlay.info, K_MSEC(50));
+		overlay.info.text[sizeof(overlay.info.text) - 1] = 0;
+		overlay.len = strlen(overlay.info.text);
+		if (!overlay.active || overlay.pos >= (int)overlay.len * FONT_ADVANCE) {
+			overlay.pos = 0;
+		}
+		overlay.next_step = now + OVERLAY_STEP_MS;
+		on = overlay.len > 0;
+	}
+	overlay.active = on;
+	show(shown); /* with the text, or the plain face again */
+}
+
+static void overlay_tick(int64_t now)
+{
+	if (!overlay.active || now < overlay.next_step) {
+		return;
+	}
+	overlay.next_step = now + OVERLAY_STEP_MS;
+	overlay.pos += OVERLAY_STEP_PX;
+	if (overlay.pos >= (int)overlay.len * FONT_ADVANCE) {
+		overlay.pos = 0;
+	}
+	show(shown);
+}
+
+static void publish_face(enum face_id face)
+{
+	struct face_state_msg state = {.face = face};
+
+	zbus_chan_pub(&face_state_chan, &state, K_MSEC(50));
 }
 
 static int64_t frame_interval(void)
@@ -100,6 +215,7 @@ static void set_face(enum face_id face, enum face_mode mode, int64_t now)
 	anim.ff = ff;
 	anim.index = 0;
 	anim.next_frame = now + frame_interval();
+	publish_face(face);
 
 	/* Without a bitmap (e.g. "stand" in the original) the last frame stays. */
 	if (ff->count > 0) {
@@ -191,6 +307,9 @@ static int64_t next_event(void)
 	if (idle.active && !idle.blinking) {
 		t = MIN(t, idle.next_blink);
 	}
+	if (overlay.active) {
+		t = MIN(t, overlay.next_step);
+	}
 	return t;
 }
 
@@ -201,7 +320,10 @@ static void display_thread(void *p1, void *p2, void *p3)
 	ARG_UNUSED(p3);
 
 	const struct zbus_channel *chan;
-	struct face_msg msg;
+	union {
+		struct face_msg face;
+		struct overlay_msg overlay;
+	} msg;
 
 	rnd_state = k_cycle_get_32() | 1;
 
@@ -219,22 +341,24 @@ static void display_thread(void *p1, void *p2, void *p3)
 		k_timeout_t timeout = (t == NEVER) ? K_FOREVER
 						   : K_MSEC(MAX(t - k_uptime_get(), 0));
 
-		if (zbus_sub_wait_msg(&display_sub, &chan, &msg, timeout) == 0 &&
-		    (unsigned int)msg.face < FACE_COUNT) {
-			int64_t now = k_uptime_get();
+		int err = zbus_sub_wait_msg(&display_sub, &chan, &msg, timeout);
+		int64_t now = k_uptime_get();
 
-			if (msg.face == FACE_IDLE) {
+		if (err == 0 && chan == &overlay_chan) {
+			overlay_set(msg.overlay.show, now);
+		} else if (err == 0 && chan == &face_chan &&
+			   (unsigned int)msg.face.face < FACE_COUNT) {
+			if (msg.face.face == FACE_IDLE) {
 				idle_enter(now);
 			} else {
 				idle.active = false;
-				set_face(msg.face, msg.mode, now);
+				set_face(msg.face.face, msg.face.mode, now);
 			}
 		}
 
-		int64_t now = k_uptime_get();
-
 		anim_tick(now);
 		idle_tick(now);
+		overlay_tick(now);
 	}
 }
 
