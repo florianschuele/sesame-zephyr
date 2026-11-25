@@ -3,22 +3,31 @@
 Port of the [Sesame robot firmware](https://github.com/dorianborian/sesame-robot) from Arduino
 to Zephyr, split into independent modules that talk to each other only via zbus.
 
+To the outside the robot behaves like the original: same Wi-Fi network, same web page, same
+HTTP interface, same serial commands. The web page, the
+[companion app](https://github.com/dorianborian/sesame-companion-app) and scripts written for
+the original work unchanged. See [Compatibility](#compatibility-with-the-original).
+
 ## Architecture
 
 ```
 Communication ──input_chan──▶ System ──motion_cmd_chan──▶ Motion control
- (shell, later HTTP)            │                             │
-                                ├──face_chan──▶ Display ◀─────┘ face_chan
-                                └──settings_chan  (everyone reads)
+ (shell, HTTP)  │               │                             │
+                │               ├──face_chan──▶ Display ◀─────┘ face_chan
+                │               ├──info_text_chan, overlay_chan──▶ Display
+                │               └──settings_chan  (everyone reads)
+                └─wifi_cmd_chan──▶ Network ──net_state_chan, wifi_scan_chan──▶ everyone
 Motion control ──motion_state_chan──▶ everyone
+Display ──face_state_chan──▶ everyone
 ```
 
 | Module | Folder | Thread | Purpose |
 |---|---|---|---|
-| System control | `src/system` | Prio 6 | Accepts all input, dispatches it, manages settings |
+| System control | `src/system` | Prio 6 | Accepts all input, dispatches it, manages settings, decides when the network info is shown |
 | Motion control | `src/motion` | Prio 5 | Servos and movement sequences |
-| Display | `src/display` | Prio 7 | Faces, animations, blinking when idle |
-| Communication | `src/comm` | – | Shell commands (later Wi-Fi/HTTP) |
+| Display | `src/display` | Prio 7 | Faces, animations, blinking when idle, scrolling text |
+| Communication | `src/comm` | – | Shell commands and HTTP server |
+| Network | `src/net` | Prio 8 | Wi-Fi access point and station, scans, captive portal DNS |
 
 Rules that keep the modules separate:
 
@@ -26,11 +35,12 @@ Rules that keep the modules separate:
   `include/sesame/channels.h` (channels) are shared.
 - Each module registers itself as an observer with `ZBUS_CHAN_ADD_OBS`. `src/channels.c`
   does not know any module.
-- Communication modules only write to `input_chan`. A web server is therefore just another
-  input source.
-- Only the system writes `motion_cmd_chan` and `settings_chan`.
-- Validators on `input_chan` and `settings_chan` reject invalid values (`-ENOMSG`) before
-  they reach an observer.
+- Communication modules write robot commands only to `input_chan` and network requests only
+  to `wifi_cmd_chan`. Everything they report is read from the state channels.
+- Only the system writes `motion_cmd_chan`, `settings_chan`, `info_text_chan` and
+  `overlay_chan`. Only the network module writes `net_state_chan` and `wifi_scan_chan`.
+- Validators on `input_chan`, `settings_chan` and `wifi_cmd_chan` reject invalid messages
+  (`-ENOMSG`) before they reach an observer.
 - All threads use message subscribers, so no command gets lost.
 
 ### Motion control
@@ -51,6 +61,9 @@ Instead of servicing the web server and animation in the middle of `delay()`, th
 thread waits on its zbus mailbox with a timeout. `pose_step()` returns early as soon as a
 different command arrives. The robot then takes the stand pose and the new command starts.
 
+Commands for single servos are applied at once, also in the middle of a movement, and do not
+interrupt it.
+
 ### Display
 
 The bitmaps from `face-bitmaps.h` are converted to the native format of the SSD1306/SSD1315
@@ -60,9 +73,43 @@ faces: add an entry to `include/sesame/faces.h` and run the script again.
 `default` and `stand` have no bitmap even in the original. In that case the last frame
 stays on screen, just like there.
 
+The network information scrolls over the top of the face as in the original: 30 seconds
+after startup if nothing was sent to the robot, until the first command arrives, and again
+right after a network was joined through the web page.
+
+### Network
+
+The robot opens its own network and can join an existing one at the same time:
+
+| | |
+|---|---|
+| Access point | `Sesame-Controller`, password `12345678`, robot at `192.168.4.1` |
+| Captive portal | every name resolves to the robot, every unknown URL returns the controller page |
+| Name in a joined network | `sesame-robot.local` (mDNS, service `_http._tcp`) |
+
+Change the names with `CONFIG_SESAME_AP_SSID`, `CONFIG_SESAME_AP_PSK` and
+`CONFIG_NET_HOSTNAME`. To join a network at startup (`ENABLE_NETWORK_MODE` in the original):
+
+```sh
+west build -b esp32s2_lolin_mini -d build-esp -- \
+    -DCONFIG_SESAME_WIFI_SSID=\"MyNetwork\" -DCONFIG_SESAME_WIFI_PSK=\"MyPassword\"
+```
+
+A network chosen on the web page (Settings → WiFi) is not stored and is gone after a
+restart, as in the original.
+
+Wi-Fi is enabled automatically for every board whose devicetree has an enabled
+`espressif,esp32-wifi` node. It needs the binary blobs of Espressif once:
+
+```sh
+west blobs fetch hal_espressif
+```
+
 ## Building
 
-Tested with Zephyr `main` (4.5.99) and Zephyr SDK 1.0.1. Both targets build without warnings.
+Tested with Zephyr `main` (4.5.99) and Zephyr SDK 1.0.1 (toolchains
+`xtensa-espressif_esp32s2_zephyr-elf`, and for the distro boards `..._esp32s3_...` /
+`..._esp32_...`). All targets build without warnings.
 
 ```sh
 # Test on the PC (servos are only logged, the display is a dummy)
@@ -76,9 +123,61 @@ west flash -d build-esp
 
 To flash, put the S2 Mini into download mode: hold button **0**, press **RST**, release
 **0**. The shell is on UART0 at **GPIO16 (TX)** and **GPIO17 (RX)**, so connect a USB-UART
-adapter (115200 baud).
+adapter (115200 baud). Zephyr has no USB device driver for the ESP32-S2 yet, so the shell
+cannot be on the USB port as the serial console of the original is.
 
 On older Zephyr versions, use `solomon,ssd1306fb` instead of `solomon,ssd1315` in the overlay.
+
+### On the PC
+
+On `native_sim` the robot uses the network of the PC directly. The web page and the HTTP
+interface are on <http://localhost:8080>, the captive portal DNS on UDP port 8053. There is
+no Wi-Fi, so the Wi-Fi requests are answered but nothing happens.
+
+`tools/check_http_api.py` checks the HTTP interface against the behaviour of the original:
+
+```sh
+python3 tools/check_http_api.py                      # native_sim
+python3 tools/check_http_api.py http://192.168.4.1   # robot: it waves and walks a few steps
+python3 tools/check_http_api.py --no-motion http://192.168.4.1
+```
+
+### Other boards
+
+| Board of the original | Build for | Overlay |
+|---|---|---|
+| Lolin S2 Mini | `esp32s2_lolin_mini` | `boards/esp32s2_lolin_mini.overlay` |
+| Distro Board V3 (ESP32-S3) | `esp32s3_devkitc/esp32s3/procpu` | `boards/esp32s3_devkitc_procpu.overlay` |
+| Distro Board V2 (ESP32-S3) | `esp32s3_devkitc/esp32s3/procpu` | additionally `-DEXTRA_DTC_OVERLAY_FILE=boards/sesame_distro_v2.overlay` |
+| Distro Board V1 (ESP32) | `esp32_devkitc/esp32/procpu` | `boards/esp32_devkitc_procpu.overlay` |
+
+Only the S2 Mini has been run on hardware. The distro board overlays carry the pins of the
+original and compile, but are untested; the console is on UART0 of the generic board.
+
+## HTTP interface
+
+Paths, parameters, status codes and response texts are those of the original
+(`src/comm/comm_http.c`). The controller page is the original one, unchanged
+(`src/comm/web/index.html`, update it with `tools/extract_web_ui.py`).
+
+| Request | Response |
+|---|---|
+| `GET /` and any unknown path | controller page |
+| `GET /cmd?go=forward\|backward\|left\|right` | `OK` |
+| `GET /cmd?pose=<name>` | `OK` |
+| `GET /cmd?stop` | `OK` |
+| `GET /cmd?motor=<1-8 or R1..L4>&value=<0-180>` | `OK`, or 400 `Invalid motor or angle` |
+| `GET /getSettings` | `{"frameDelay":100,"walkCycles":10,"motorCurrentDelay":20,"faceFps":8}` |
+| `GET /setSettings?frameDelay=&walkCycles=&motorCurrentDelay=&faceFps=` | `OK` |
+| `GET /api/status` | `{"currentCommand":"","currentFace":"rest","networkConnected":false,"apIP":"192.168.4.1"}`, plus `networkIP` when connected |
+| `POST /api/command` `{"command":"wave","face":"happy"}` | `{"status":"ok","message":"Command executed"}` |
+| `POST /api/command` `{"face":"happy"}` | `{"status":"ok","message":"Face updated"}` |
+| `GET /api/wifi/scan` | `{"scanning":true}`, then `[{"ssid":"..","rssi":-50,"secure":true}]` |
+| `POST /api/wifi/connect` (form: `ssid`, `password`) | `{"success":true,"pending":true}` |
+| `GET /api/wifi/status` | `{"connected":..,"connecting":..}`, plus `lastError`, `ssid`, `ip`, `host`, `mdns`, `rssi` |
+| unknown path below `/api/` | 404 `{"error":"Not found"}` |
+
+Note that `/cmd?motor=` counts the servos from 1, everything else from 0.
 
 ## Shell commands
 
@@ -88,13 +187,47 @@ sesame do <action>          forward backward left right rest stand wave dance sw
 sesame stop                 stop the running movement
 sesame face <face>          e.g. happy, sad, love (Tab completes)
 sesame servo <0-7|all> <degrees>
-sesame set frame_delay <ms>         20..2000
-sesame set motor_delay <ms>         0..200
-sesame set subtrim <0-7> <degrees>  -45..45
+sesame set frame_delay <ms>         1..2000
+sesame set motor_delay <ms>         0..500
+sesame set subtrim <0-7> <degrees>  -90..90
+sesame set walk_cycles <n>
+sesame set face_fps <fps>
 sesame status
 ```
 
 Servo numbers: 0=R1 1=R2 2=L1 3=L2 4=R4 5=R3 6=L3 7=L4
+
+The commands of the Arduino serial monitor work as well (`CONFIG_SESAME_SHELL_LEGACY`):
+
+```
+run walk | run rest | run stand
+rn wf wb tl tr rs st wv dn sw pt pu bw ct fk wm sk sg dd cb
+face <name>                 or: fc <name>
+<0-7> <degrees>             e.g. 0 90
+all <degrees>
+subtrim                     show; or: st
+subtrim <0-7> <degrees>
+subtrim reset | subtrim save
+```
+
+## Compatibility with the original
+
+Compared with `sesame-firmware-main.ino` at commit `449ad1e`. Deliberate differences:
+
+- A face set through `/api/command` or the shell stays until the next command. In the
+  original the blinking of the idle mode replaces it after a few seconds if the robot was
+  idle.
+- An unknown command is answered with `Command executed` as in the original, where it also
+  ends a running walk. Here it does exactly that and nothing else; `/api/status` then reports
+  an empty `currentCommand` instead of the unknown text.
+- Settings are limited to the ranges above; values outside are clamped, not rejected.
+  `walkCycles` and `faceFps` are stored and reported but, as in the original, have no effect.
+- The serial commands for walking (`rn wf`, ...) return at once and the robot walks until
+  `sesame stop`.
+- The serial console is on UART pins instead of USB (see [Building](#building)).
+- The text "Setting up WiFi..." at startup is not shown; the access point is up before the
+  first face.
+- At most 16 networks are reported by a scan (the strongest ones).
 
 ## Pins (S2 Mini, as in the original)
 
@@ -106,11 +239,11 @@ Servo numbers: 0=R1 1=R2 2=L1 3=L2 4=R4 5=R3 6=L3 7=L4
 
 ## Next steps
 
-- Wi-Fi (station + AP fallback) and HTTP server as a second communication module
-- Wi-Fi info as scrolling text on the display
-- Persist settings (Zephyr Settings)
+- Try Wi-Fi, captive portal and mDNS on the robot (so far built and checked on the PC only)
+- Persist settings and the joined network (Zephyr Settings)
+- Shell on the USB port once Zephyr supports USB on the ESP32-S2
 
 ## License
 
-Apache-2.0 like the original. Movement sequences and faces come from
+Apache-2.0 like the original. Movement sequences, faces and the controller page come from
 [dorianborian/sesame-robot](https://github.com/dorianborian/sesame-robot).

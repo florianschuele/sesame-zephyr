@@ -1,0 +1,18 @@
+/*
+ * Sesame Distro Board V2: like V3 (boards/esp32s3_devkitc_procpu.overlay),
+ * only the servos R4 R3 L3 L4 are on GPIO 15 16 17 18.
+ *
+ *   west build -b esp32s3_devkitc/esp32s3/procpu -- \
+ *       -DEXTRA_DTC_OVERLAY_FILE=boards/sesame_distro_v2.overlay
+ *
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
+&ledc0_servos {
+	group1 {
+		pinmux = <LEDC_CH0_GPIO4>, <LEDC_CH1_GPIO5>,
+			 <LEDC_CH2_GPIO6>, <LEDC_CH3_GPIO7>,
+			 <LEDC_CH4_GPIO15>, <LEDC_CH5_GPIO16>,
+			 <LEDC_CH6_GPIO17>, <LEDC_CH7_GPIO18>;
+	};
+};

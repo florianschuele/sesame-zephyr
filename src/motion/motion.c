@@ -34,10 +34,32 @@ static struct motion_msg pending;  /* next command after the running action */
 static bool has_pending;
 static struct settings_msg settings;
 
+/* Sets single servos right away, also in the middle of a movement. As in
+ * the original this neither interrupts the movement nor counts as one.
+ */
+static void apply_servo(const struct motion_msg *msg)
+{
+	zbus_chan_read(&settings_chan, &settings, K_MSEC(50));
+	servo_set_subtrim(settings.subtrim);
+
+	if (msg->servo != SERVO_ALL) {
+		servo_set(msg->servo, msg->angle);
+		return;
+	}
+	for (int i = 0; i < SERVO_COUNT; i++) {
+		servo_set(i, msg->angle);
+		k_msleep(settings.motor_delay_ms);
+	}
+}
+
 static void take(const struct motion_msg *msg)
 {
+	if (msg->action == MOTION_SERVO) {
+		apply_servo(msg);
+		return;
+	}
 	/* Ignore repeats of the running command (e.g. key held down). */
-	if (msg->action == running && latest == running && msg->action != MOTION_SERVO) {
+	if (msg->action == running && latest == running) {
 		return;
 	}
 	pending = *msg;
@@ -130,15 +152,6 @@ static void execute(const struct motion_msg *msg)
 	case MOTION_STOP:
 		/* Stop ends running movements via pose_step(). Nothing to do when idle. */
 		break;
-	case MOTION_SERVO:
-		if (msg->servo == SERVO_ALL) {
-			for (int i = 0; i < SERVO_COUNT; i++) {
-				pose_servo(i, msg->angle);
-			}
-		} else {
-			pose_servo(msg->servo, msg->angle);
-		}
-		break;
 	default:
 		pose_run(msg->action);
 		break;
@@ -172,6 +185,10 @@ static void motion_thread(void *p1, void *p2, void *p3)
 			msg = pending;
 			has_pending = false;
 		} else if (zbus_sub_wait_msg(&motion_sub, &chan, &msg, K_FOREVER) == 0) {
+			if (msg.action == MOTION_SERVO) {
+				apply_servo(&msg);
+				continue;
+			}
 			latest = msg.action;
 		} else {
 			continue;

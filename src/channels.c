@@ -8,6 +8,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+#include <string.h>
 #include <zephyr/zbus/zbus.h>
 #include <sesame/channels.h>
 
@@ -28,7 +29,8 @@ static bool input_valid(const void *msg, size_t size)
 		       in->servo.angle >= 0 && in->servo.angle <= 180;
 	case INPUT_SETTING:
 		/* Value ranges are checked by the settings_chan validator. */
-		return in->setting.id <= SETTING_SUBTRIM && in->setting.index < SERVO_COUNT;
+		return (unsigned int)in->setting.id < SETTING_COUNT &&
+		       in->setting.index < SERVO_COUNT;
 	default:
 		return false;
 	}
@@ -42,7 +44,9 @@ static bool settings_valid(const void *msg, size_t size)
 
 	if (s->frame_delay_ms < SETTINGS_FRAME_DELAY_MIN ||
 	    s->frame_delay_ms > SETTINGS_FRAME_DELAY_MAX ||
-	    s->motor_delay_ms > SETTINGS_MOTOR_DELAY_MAX) {
+	    s->motor_delay_ms > SETTINGS_MOTOR_DELAY_MAX ||
+	    s->walk_cycles > SETTINGS_WALK_CYCLES_MAX ||
+	    s->face_fps < SETTINGS_FACE_FPS_MIN || s->face_fps > SETTINGS_FACE_FPS_MAX) {
 		return false;
 	}
 
@@ -67,6 +71,40 @@ ZBUS_CHAN_DEFINE(motion_state_chan, struct motion_state_msg, NULL, NULL, ZBUS_OB
 ZBUS_CHAN_DEFINE(face_chan, struct face_msg, NULL, NULL, ZBUS_OBSERVERS_EMPTY,
 		 ZBUS_MSG_INIT(.face = FACE_DEFAULT, .mode = FACE_MODE_LOOP));
 
-/* Initial values as in the Arduino original (frameDelay = 100, motorCurrentDelay = 20). */
+ZBUS_CHAN_DEFINE(face_state_chan, struct face_state_msg, NULL, NULL, ZBUS_OBSERVERS_EMPTY,
+		 ZBUS_MSG_INIT(.face = FACE_DEFAULT));
+
+/* Initial values as in the Arduino original (frameDelay = 100, motorCurrentDelay = 20,
+ * walkCycles = 10, faceFps = 8).
+ */
 ZBUS_CHAN_DEFINE(settings_chan, struct settings_msg, settings_valid, NULL, ZBUS_OBSERVERS_EMPTY,
-		 ZBUS_MSG_INIT(.frame_delay_ms = 100, .motor_delay_ms = 20, .subtrim = {0}));
+		 ZBUS_MSG_INIT(.frame_delay_ms = 100, .motor_delay_ms = 20, .walk_cycles = 10,
+			       .face_fps = 8, .subtrim = {0}));
+
+static bool wifi_cmd_valid(const void *msg, size_t size)
+{
+	const struct wifi_cmd_msg *cmd = msg;
+
+	ARG_UNUSED(size);
+
+	/* Both strings must end inside their buffers. */
+	return cmd->type >= WIFI_CMD_SCAN && cmd->type <= WIFI_CMD_CONNECT &&
+	       memchr(cmd->ssid, 0, sizeof(cmd->ssid)) != NULL &&
+	       memchr(cmd->psk, 0, sizeof(cmd->psk)) != NULL &&
+	       (cmd->type != WIFI_CMD_CONNECT || cmd->ssid[0] != 0);
+}
+
+ZBUS_CHAN_DEFINE(wifi_cmd_chan, struct wifi_cmd_msg, wifi_cmd_valid, NULL, ZBUS_OBSERVERS_EMPTY,
+		 ZBUS_MSG_INIT(.type = WIFI_CMD_NONE));
+
+ZBUS_CHAN_DEFINE(net_state_chan, struct net_state_msg, NULL, NULL, ZBUS_OBSERVERS_EMPTY,
+		 ZBUS_MSG_INIT(0));
+
+ZBUS_CHAN_DEFINE(wifi_scan_chan, struct wifi_scan_msg, NULL, NULL, ZBUS_OBSERVERS_EMPTY,
+		 ZBUS_MSG_INIT(.state = WIFI_SCAN_IDLE));
+
+ZBUS_CHAN_DEFINE(info_text_chan, struct info_text_msg, NULL, NULL, ZBUS_OBSERVERS_EMPTY,
+		 ZBUS_MSG_INIT(.text = ""));
+
+ZBUS_CHAN_DEFINE(overlay_chan, struct overlay_msg, NULL, NULL, ZBUS_OBSERVERS_EMPTY,
+		 ZBUS_MSG_INIT(.show = false));

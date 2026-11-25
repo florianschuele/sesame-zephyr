@@ -1,0 +1,98 @@
+/*
+ * Sesame on the Sesame Distro Board V1 (ESP32-WROOM-32).
+ * Pins as in the Arduino firmware: servos 15 2 23 19 4 16 17 18, OLED SDA 21 / SCL 22.
+ * Built for the generic Zephyr board esp32_devkitc/esp32/procpu; console/shell on its UART0.
+ *
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
+#include <zephyr/dt-bindings/pwm/pwm.h>
+
+/ {
+	chosen {
+		zephyr,display = &oled;
+	};
+
+	servos: servos {
+		compatible = "sesame,servos";
+		/* Order = enum servo_id: R1 R2 L1 L2 R4 R3 L3 L4 */
+		pwms = <&ledc0 0 PWM_MSEC(20) PWM_POLARITY_NORMAL>,
+		       <&ledc0 1 PWM_MSEC(20) PWM_POLARITY_NORMAL>,
+		       <&ledc0 2 PWM_MSEC(20) PWM_POLARITY_NORMAL>,
+		       <&ledc0 3 PWM_MSEC(20) PWM_POLARITY_NORMAL>,
+		       <&ledc0 4 PWM_MSEC(20) PWM_POLARITY_NORMAL>,
+		       <&ledc0 5 PWM_MSEC(20) PWM_POLARITY_NORMAL>,
+		       <&ledc0 6 PWM_MSEC(20) PWM_POLARITY_NORMAL>,
+		       <&ledc0 7 PWM_MSEC(20) PWM_POLARITY_NORMAL>;
+		/* 0..180 degrees as in the original (732..2929 µs) */
+		min-pulse = <PWM_USEC(732)>;
+		max-pulse = <PWM_USEC(2929)>;
+	};
+};
+
+&pinctrl {
+	ledc0_servos: ledc0_servos {
+		group1 {
+			pinmux = <LEDC_CH0_GPIO15>, <LEDC_CH1_GPIO2>,
+				 <LEDC_CH2_GPIO23>, <LEDC_CH3_GPIO19>,
+				 <LEDC_CH4_GPIO4>, <LEDC_CH5_GPIO16>,
+				 <LEDC_CH6_GPIO17>, <LEDC_CH7_GPIO18>;
+			output-enable;
+		};
+	};
+
+	i2c0_oled: i2c0_oled {
+		group1 {
+			pinmux = <I2C0_SDA_GPIO21>, <I2C0_SCL_GPIO22>;
+			bias-pull-up;
+			drive-open-drain;
+			output-high;
+		};
+	};
+};
+
+/* All 8 LEDC channels share timer 0 (all 50 Hz). */
+&ledc0 {
+	pinctrl-0 = <&ledc0_servos>;
+	pinctrl-names = "default";
+	#address-cells = <1>;
+	#size-cells = <0>;
+	status = "okay";
+
+	channel0@0 { reg = <0x0>; timer = <0>; };
+	channel1@1 { reg = <0x1>; timer = <0>; };
+	channel2@2 { reg = <0x2>; timer = <0>; };
+	channel3@3 { reg = <0x3>; timer = <0>; };
+	channel4@4 { reg = <0x4>; timer = <0>; };
+	channel5@5 { reg = <0x5>; timer = <0>; };
+	channel6@6 { reg = <0x6>; timer = <0>; };
+	channel7@7 { reg = <0x7>; timer = <0>; };
+};
+
+&i2c0 {
+	pinctrl-0 = <&i2c0_oled>;
+	pinctrl-names = "default";
+	clock-frequency = <I2C_BITRATE_FAST>;
+	status = "okay";
+	sda-gpios = <&gpio0 21 GPIO_OPEN_DRAIN>;
+	scl-gpios = <&gpio0 22 GPIO_OPEN_DRAIN>;
+
+	/* Older Zephyr versions: compatible = "solomon,ssd1306fb" */
+	oled: ssd1315@3c {
+		compatible = "solomon,ssd1315";
+		reg = <0x3c>;
+		width = <128>;
+		height = <64>;
+		segment-offset = <0>;
+		page-offset = <0>;
+		display-offset = <0>;
+		multiplex-ratio = <63>;
+		segment-remap;
+		com-invdir;
+		prechargep = <0x22>;
+	};
+};
+
+&wifi {
+	status = "okay";
+};

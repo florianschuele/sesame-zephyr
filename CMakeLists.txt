@@ -26,3 +26,20 @@ target_sources(app PRIVATE
   # Communication
   src/comm/comm_shell.c
 )
+
+if(CONFIG_SESAME_HTTP)
+  target_sources(app PRIVATE src/comm/comm_http.c)
+
+  # The controller page of the original, served unchanged.
+  # Update it with tools/extract_web_ui.py.
+  set(gen_dir ${ZEPHYR_BINARY_DIR}/include/generated)
+  generate_inc_file_for_target(app src/comm/web/index.html ${gen_dir}/index.html.inc)
+
+  # Section for the resources of the HTTP service "sesame_http".
+  zephyr_linker_sources(SECTIONS src/comm/http_sections.ld)
+  zephyr_linker_section(NAME http_resource_desc_sesame_http KVMA RAM_REGION GROUP RODATA_REGION)
+endif()
+
+# Network
+target_sources_ifdef(CONFIG_SESAME_WIFI app PRIVATE src/net/wifi.c)
+target_sources_ifdef(CONFIG_SESAME_CAPTIVE_DNS app PRIVATE src/net/captive_dns.c)
