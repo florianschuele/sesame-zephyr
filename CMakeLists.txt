@@ -21,6 +21,7 @@ target_sources(app PRIVATE
 
   # Display
   src/display/display.c
+  src/display/overlay.c
   src/display/face_bitmaps.c
 
   # Communication
@@ -28,7 +29,7 @@ target_sources(app PRIVATE
 )
 
 if(CONFIG_SESAME_HTTP)
-  target_sources(app PRIVATE src/comm/comm_http.c)
+  target_sources(app PRIVATE src/comm/comm_http.c src/comm/http_util.c)
 
   # The controller page of the original, served unchanged.
   # Update it with tools/extract_web_ui.py.
@@ -42,4 +43,8 @@ endif()
 
 # Network
 target_sources_ifdef(CONFIG_SESAME_WIFI app PRIVATE src/net/wifi.c)
-target_sources_ifdef(CONFIG_SESAME_CAPTIVE_DNS app PRIVATE src/net/captive_dns.c)
+target_sources_ifdef(CONFIG_SESAME_WIFI_SIM app PRIVATE src/net/wifi_sim.c)
+target_sources_ifdef(CONFIG_SESAME_CAPTIVE_DNS app PRIVATE
+  src/net/captive_dns.c
+  src/net/dns_reply.c
+)

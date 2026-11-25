@@ -27,7 +27,7 @@ Display ──face_state_chan──▶ everyone
 | Motion control | `src/motion` | Prio 5 | Servos and movement sequences |
 | Display | `src/display` | Prio 7 | Faces, animations, blinking when idle, scrolling text |
 | Communication | `src/comm` | – | Shell commands and HTTP server |
-| Network | `src/net` | Prio 8 | Wi-Fi access point and station, scans, captive portal DNS |
+| Network | `src/net` | Prio 8 | Wi-Fi access point and station (simulated on the PC), scans, captive portal DNS |
 
 Rules that keep the modules separate:
 
@@ -42,6 +42,8 @@ Rules that keep the modules separate:
 - Validators on `input_chan`, `settings_chan` and `wifi_cmd_chan` reject invalid messages
   (`-ENOMSG`) before they reach an observer.
 - All threads use message subscribers, so no command gets lost.
+- zbus copies every published message into a buffer of fixed size. `src/channels.c` checks
+  at build time that every message type fits (`CONFIG_ZBUS_MSG_SUBSCRIBER_NET_BUF_STATIC_DATA_SIZE`).
 
 ### Motion control
 
@@ -131,13 +133,45 @@ On older Zephyr versions, use `solomon,ssd1306fb` instead of `solomon,ssd1315` i
 ### On the PC
 
 On `native_sim` the robot uses the network of the PC directly. The web page and the HTTP
-interface are on <http://localhost:8080>, the captive portal DNS on UDP port 8053. There is
-no Wi-Fi, so the Wi-Fi requests are answered but nothing happens.
+interface are on <http://localhost:8080>, the captive portal DNS on UDP port 8053.
 
-`tools/check_http_api.py` checks the HTTP interface against the behaviour of the original:
+What is simulated:
+
+- **Wi-Fi** (`src/net/wifi_sim.c`): the WiFi panel of the web page finds four made-up
+  networks. `HomeNet` (password `homepass123`) and `Cafe Open` (no password) can be joined,
+  a wrong password is rejected, `SlowNet` times out, and after joining the robot reports
+  the address `192.168.1.50`.
+- **Display**: the shell command `screen` prints what is on the display, including the
+  scrolling network information (it appears 30 seconds after startup). For a window that
+  shows the display live (needs SDL2):
+
+  ```sh
+  west build -b native_sim/native/64 -d build-sim-window -- \
+      -DEXTRA_DTC_OVERLAY_FILE=boards/native_sim_window.overlay \
+      -DEXTRA_CONF_FILE=boards/native_sim_window.conf
+  ./build-sim-window/zephyr/zephyr.exe -uart_stdinout
+  ```
+- **Servos**: logged only (`LOG_DBG` in `src/motion/servo.c`).
+
+## Tests
 
 ```sh
-python3 tools/check_http_api.py                      # native_sim
+tools/run_tests.sh
+```
+
+runs everything that can be checked without a robot:
+
+| What | Where | How |
+|---|---|---|
+| Pure functions: URL and JSON parsing, DNS responses, text over the face, name tables | `tests/unit` | ztest on `native_sim` |
+| System, motion and display working together over the channels, with recorded servos | `tests/integration` | ztest on `native_sim`, in simulated time: minutes of movement take a second |
+| HTTP interface against the behaviour of the original, including scanning and joining networks | `tools/check_http_api.py` | the application on `native_sim` |
+
+Separately:
+
+```sh
+west twister -T tests -p native_sim                  # only the ztest suites
+python3 tools/check_http_api.py --wifi-sim           # native_sim, with the simulated Wi-Fi
 python3 tools/check_http_api.py http://192.168.4.1   # robot: it waves and walks a few steps
 python3 tools/check_http_api.py --no-motion http://192.168.4.1
 ```

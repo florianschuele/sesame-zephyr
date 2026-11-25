@@ -24,7 +24,7 @@
 
 #include <sesame/channels.h>
 #include "face_bitmaps.h"
-#include "font5x7.h"
+#include "overlay.h"
 
 LOG_MODULE_REGISTER(display, LOG_LEVEL_INF);
 
@@ -65,13 +65,11 @@ static uint32_t rnd_range(uint32_t min, uint32_t max)
 	return min + rnd_state % (max - min);
 }
 
-/* Text overlay: as in the original a black bar of 10 rows at the top with
- * the text in it, moving 2 pixels to the left every 150 ms.
+/* Text overlay (overlay.c): as in the original it moves 2 pixels to the
+ * left every 150 ms.
  */
-#define OVERLAY_ROWS      10
-#define OVERLAY_TEXT_ROW  1
-#define OVERLAY_STEP_PX   2
-#define OVERLAY_STEP_MS   150
+#define OVERLAY_STEP_PX 2
+#define OVERLAY_STEP_MS 150
 
 static struct {
 	bool active;
@@ -82,6 +80,56 @@ static struct {
 } overlay;
 
 static const uint8_t *shown; /* frame on screen, NULL = nothing shown yet */
+
+/* On the PC there is no display to look at: "screen" in the shell prints
+ * what would be on it.
+ */
+#ifdef CONFIG_SESAME_DISPLAY_DUMP
+
+#include <zephyr/shell/shell.h>
+
+static uint8_t screen[FACE_FRAME_BYTES];
+
+static void screen_keep(const uint8_t *frame)
+{
+	memcpy(screen, frame, sizeof(screen));
+}
+
+static bool screen_pixel(int x, int y)
+{
+	return (screen[(y / 8) * FACE_WIDTH + x] >> (y % 8)) & 1;
+}
+
+static int cmd_screen(const struct shell *sh, size_t argc, char **argv)
+{
+	/* Two rows of pixels per line of text. */
+	static const char *const blocks[] = {" ", "\u2580", "\u2584", "\u2588"};
+	static char line[FACE_WIDTH * 3 + 1];
+
+	for (int y = 0; y < FACE_HEIGHT; y += 2) {
+		size_t n = 0;
+
+		for (int x = 0; x < FACE_WIDTH; x++) {
+			const char *block =
+				blocks[screen_pixel(x, y) | screen_pixel(x, y + 1) << 1];
+
+			n += strlen(strcpy(&line[n], block));
+		}
+		shell_print(sh, "%s", line);
+	}
+	return 0;
+}
+
+SHELL_CMD_REGISTER(screen, NULL, "Print what is on the display", cmd_screen);
+
+#else
+
+static inline void screen_keep(const uint8_t *frame)
+{
+	ARG_UNUSED(frame);
+}
+
+#endif /* CONFIG_SESAME_DISPLAY_DUMP */
 
 static void write_frame(const uint8_t *frame)
 {
@@ -95,40 +143,7 @@ static void write_frame(const uint8_t *frame)
 	if (dev_ok) {
 		display_write(dev, 0, 0, &desc, frame);
 	}
-}
-
-/* Puts the bar with the text over the frame. The frames are in page format
- * (one byte = 8 pixels vertically, bit 0 at the top), just like the font, so
- * a column of a character is a single shifted byte in page 0.
- */
-static void overlay_compose(uint8_t *fb)
-{
-	BUILD_ASSERT(OVERLAY_ROWS > 8 && OVERLAY_ROWS < 16 && OVERLAY_TEXT_ROW + 7 <= 8);
-
-	memset(fb, 0, FACE_WIDTH);
-	for (int x = 0; x < FACE_WIDTH; x++) {
-		fb[FACE_WIDTH + x] &= (uint8_t)~BIT_MASK(OVERLAY_ROWS - 8);
-	}
-
-	/* Only the characters that are at least partly visible. */
-	for (size_t i = overlay.pos / FONT_ADVANCE; i < overlay.len; i++) {
-		int x0 = (int)i * FONT_ADVANCE - overlay.pos;
-		uint8_t c = overlay.info.text[i];
-
-		if (x0 >= FACE_WIDTH) {
-			break;
-		}
-		if (c < FONT_FIRST || c > FONT_LAST) {
-			c = '?';
-		}
-		for (int col = 0; col < FONT_WIDTH; col++) {
-			int x = x0 + col;
-
-			if (x >= 0 && x < FACE_WIDTH) {
-				fb[x] = font5x7[c - FONT_FIRST][col] << OVERLAY_TEXT_ROW;
-			}
-		}
-	}
+	screen_keep(frame);
 }
 
 static void show(const uint8_t *frame)
@@ -148,7 +163,7 @@ static void show(const uint8_t *frame)
 	} else {
 		memset(fb, 0, sizeof(fb));
 	}
-	overlay_compose(fb);
+	overlay_compose(fb, overlay.info.text, overlay.len, overlay.pos);
 	write_frame(fb);
 }
 
@@ -158,7 +173,7 @@ static void overlay_set(bool on, int64_t now)
 		zbus_chan_read(&info_text_chan, &overlay.info, K_MSEC(50));
 		overlay.info.text[sizeof(overlay.info.text) - 1] = 0;
 		overlay.len = strlen(overlay.info.text);
-		if (!overlay.active || overlay.pos >= (int)overlay.len * FONT_ADVANCE) {
+		if (!overlay.active || overlay.pos >= (int)overlay.len * OVERLAY_ADVANCE) {
 			overlay.pos = 0;
 		}
 		overlay.next_step = now + OVERLAY_STEP_MS;
@@ -175,7 +190,7 @@ static void overlay_tick(int64_t now)
 	}
 	overlay.next_step = now + OVERLAY_STEP_MS;
 	overlay.pos += OVERLAY_STEP_PX;
-	if (overlay.pos >= (int)overlay.len * FONT_ADVANCE) {
+	if (overlay.pos >= (int)overlay.len * OVERLAY_ADVANCE) {
 		overlay.pos = 0;
 	}
 	show(shown);

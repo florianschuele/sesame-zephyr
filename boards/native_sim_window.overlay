@@ -1,0 +1,29 @@
+/*
+ * Sesame on the PC with a window that shows the display (needs SDL2):
+ *
+ *   west build -b native_sim/native/64 -d build-sim-window -- \
+ *       -DEXTRA_DTC_OVERLAY_FILE=boards/native_sim_window.overlay \
+ *       -DEXTRA_CONF_FILE=boards/native_sim_window.conf
+ *
+ * The 64 bit variant of the board is used because the SDL2 development
+ * package is usually installed for 64 bit only. With the 32 bit package
+ * installed, plain "-b native_sim" works as well.
+ *
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
+#include <zephyr/dt-bindings/display/panel.h>
+
+/ {
+	chosen {
+		zephyr,display = &sdl_dc;
+	};
+};
+
+&sdl_dc {
+	status = "okay";
+	width = <128>;
+	height = <64>;
+	/* A set bit is a lit pixel, as on the OLED. */
+	pixel-format = <PANEL_PIXEL_FORMAT_MONO01>;
+};

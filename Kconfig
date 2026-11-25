@@ -59,6 +59,21 @@ config SESAME_WIFI_PSK
 
 endif # SESAME_WIFI
 
+config SESAME_WIFI_SIM
+	bool "Simulated Wi-Fi (for the PC)"
+	default y if ARCH_POSIX
+	depends on !SESAME_WIFI
+	help
+	  Answers the scan and join requests of the web interface with a
+	  few made-up networks, see src/net/wifi_sim.c.
+
+config SESAME_DISPLAY_DUMP
+	bool "Shell command \"screen\" that prints the display content"
+	default y if ARCH_POSIX
+	depends on SHELL
+	help
+	  For targets without a display to look at.
+
 config SESAME_HTTP
 	bool "HTTP API and web interface"
 	default y

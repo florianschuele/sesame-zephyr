@@ -6,17 +6,21 @@ paths, parameters, status codes and response texts that its web page, the
 companion app and scripts rely on.
 
 Usage:
-    python3 tools/check_http_api.py [--no-motion] [URL]
+    python3 tools/check_http_api.py [--no-motion] [--wifi-sim] [URL]
 
 URL defaults to http://localhost:8080 (native_sim). Against a real robot
 (e.g. http://192.168.4.1) the checks move the servos: the robot waves and
 walks a few steps. --no-motion skips those checks.
+
+--wifi-sim also scans and joins networks. It expects the simulated
+surroundings of native_sim (src/net/wifi_sim.c) and takes about 10 s.
 """
 
 import json
 import sys
 import time
 import urllib.error
+import urllib.parse
 import urllib.request
 
 failures = 0
@@ -69,6 +73,100 @@ def wait_command(base, wanted, timeout):
             break
         time.sleep(0.05)
     return seen
+
+
+def wifi_status(base):
+    return json.loads(request(base, "/api/wifi/status")[2])
+
+
+def join(base, ssid, password):
+    """Asks to join a network, returns the /api/wifi/status once the attempt is over."""
+    form = urllib.parse.urlencode({"ssid": ssid, "password": password}).encode()
+    expect(base, f"join {ssid!r}", "/api/wifi/connect", 200, "application/json",
+           '{"success":true,"pending":true}', data=form,
+           content_type="application/x-www-form-urlencoded")
+    state = wifi_status(base)
+    check(f"{ssid!r}: attempt is running", state["connecting"] and not state["connected"]
+          and "lastError" not in state, state)
+    end = time.monotonic() + 20
+    while state["connecting"] and time.monotonic() < end:
+        time.sleep(0.2)
+        state = wifi_status(base)
+    return state
+
+
+def check_wifi_sim(base):
+    """The Wi-Fi panel of the web page, against the simulated networks."""
+    # --- Scan: {"scanning":true} until the list is there, then a new scan ---
+    scan = json.loads(request(base, "/api/wifi/scan")[2])
+    check("first request starts a scan", scan == {"scanning": True}, scan)
+    end = time.monotonic() + 5
+    while scan == {"scanning": True} and time.monotonic() < end:
+        time.sleep(0.2)
+        scan = json.loads(request(base, "/api/wifi/scan")[2])
+    check("scan result", scan == [
+        {"ssid": "HomeNet", "rssi": -48, "secure": True},
+        {"ssid": "Cafe Open", "rssi": -67, "secure": False},
+        {"ssid": 'Far "Away"', "rssi": -85, "secure": True},
+        {"ssid": "SlowNet", "rssi": -70, "secure": True},
+    ], scan)
+    expect(base, "list is delivered once", "/api/wifi/scan", 200, "application/json",
+           '{"scanning":true}')
+    time.sleep(1.5)
+    scan = json.loads(request(base, "/api/wifi/scan")[2])
+    check("second scan has its own result", isinstance(scan, list) and len(scan) == 4, scan)
+
+    # --- Joining ---
+    state = join(base, "NoSuchNet", "whatever")
+    check("unknown network", state == {"connected": False, "connecting": False,
+                                       "lastError": "Network not found"}, state)
+
+    state = join(base, "HomeNet", "wrong")
+    check("wrong password", state == {
+        "connected": False, "connecting": False,
+        "lastError": "Wrong password or connection rejected"}, state)
+    check("/api/status: not connected",
+          status_of(base)["networkConnected"] is False and "networkIP" not in status_of(base),
+          status_of(base))
+
+    # A second request while one is running is refused
+    form = b"ssid=HomeNet&password=homepass123"
+    request(base, "/api/wifi/connect", data=form,
+            content_type="application/x-www-form-urlencoded")
+    expect(base, "second request -> 409", "/api/wifi/connect", 409, "application/json",
+           '{"success":false,"error":"Connection attempt already in progress"}', data=form,
+           content_type="application/x-www-form-urlencoded")
+    expect(base, "no scan while joining", "/api/wifi/scan", 200, "application/json",
+           '{"scanning":true}')
+    end = time.monotonic() + 10
+    state = wifi_status(base)
+    while state["connecting"] and time.monotonic() < end:
+        time.sleep(0.2)
+        state = wifi_status(base)
+    check("joined", state == {"connected": True, "connecting": False, "ssid": "HomeNet",
+                              "ip": "192.168.1.50", "host": "sesame-robot.local",
+                              "mdns": True, "rssi": -48}, state)
+    robot = status_of(base)
+    check("/api/status: connected", robot["networkConnected"] is True
+          and robot["networkIP"] == "192.168.1.50" and robot["apIP"] == "192.168.4.1", robot)
+
+    # The name of a network may need escaping, in the form and in JSON
+    state = join(base, 'Far "Away"', "faraway123")
+    check("name with quotes", state.get("connected") and state.get("ssid") == 'Far "Away"',
+          state)
+
+    state = join(base, "Cafe Open", "")
+    check("open network", state.get("connected") and state.get("ssid") == "Cafe Open", state)
+
+    # A failed attempt ends the previous connection, as WiFi.begin() does
+    state = join(base, "Cafe Open", "but with a password")
+    check("failure after success", state == {
+        "connected": False, "connecting": False,
+        "lastError": "Wrong password or connection rejected"}, state)
+
+    # The request during the attempt did not start a scan; this one does
+    expect(base, "scan after joining", "/api/wifi/scan", 200, "application/json",
+           '{"scanning":true}')
 
 
 def main():
@@ -155,6 +253,9 @@ def main():
            content_type="application/x-www-form-urlencoded")
     expect(base, "/api/wifi/scan", "/api/wifi/scan", 200, "application/json",
            lambda t: json.loads(t) == {"scanning": True} or isinstance(json.loads(t), list))
+
+    if "--wifi-sim" in sys.argv:
+        check_wifi_sim(base)
 
     if not motion:
         print("motion checks skipped")

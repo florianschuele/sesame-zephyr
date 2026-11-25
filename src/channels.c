@@ -12,6 +12,26 @@
 #include <zephyr/zbus/zbus.h>
 #include <sesame/channels.h>
 
+/* With message subscribers, zbus copies every published message into a
+ * buffer of fixed size – whether a subscriber takes it or not. A message
+ * that does not fit would be written beyond the buffer.
+ */
+#define MSG_FITS(type)                                                                             \
+	BUILD_ASSERT(sizeof(type) <= CONFIG_ZBUS_MSG_SUBSCRIBER_NET_BUF_STATIC_DATA_SIZE,          \
+		     #type " is larger than CONFIG_ZBUS_MSG_SUBSCRIBER_NET_BUF_STATIC_DATA_SIZE")
+
+MSG_FITS(struct input_msg);
+MSG_FITS(struct motion_msg);
+MSG_FITS(struct motion_state_msg);
+MSG_FITS(struct face_msg);
+MSG_FITS(struct face_state_msg);
+MSG_FITS(struct settings_msg);
+MSG_FITS(struct wifi_cmd_msg);
+MSG_FITS(struct net_state_msg);
+MSG_FITS(struct wifi_scan_msg);
+MSG_FITS(struct info_text_msg);
+MSG_FITS(struct overlay_msg);
+
 static bool input_valid(const void *msg, size_t size)
 {
 	const struct input_msg *in = msg;

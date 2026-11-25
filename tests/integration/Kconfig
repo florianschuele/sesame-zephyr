@@ -1,0 +1,4 @@
+# SPDX-License-Identifier: Apache-2.0
+
+# The options of the application (names of the access point etc.)
+rsource "../../Kconfig"

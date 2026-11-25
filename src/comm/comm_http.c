@@ -23,9 +23,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-#include <ctype.h>
 #include <stdio.h>
-#include <stdlib.h>
 #include <string.h>
 #include <zephyr/kernel.h>
 #include <zephyr/logging/log.h>
@@ -34,6 +32,7 @@
 #include <zephyr/zbus/zbus.h>
 
 #include <sesame/channels.h>
+#include "http_util.h"
 
 LOG_MODULE_REGISTER(comm_http, LOG_LEVEL_INF);
 
@@ -97,123 +96,12 @@ static void reply(struct request *req, enum http_status status, const struct htt
 
 /* ---- Request parameters ---------------------------------------------- */
 
-static int hex_value(char c)
-{
-	if (c >= '0' && c <= '9') {
-		return c - '0';
-	}
-	c = tolower((unsigned char)c);
-	return (c >= 'a' && c <= 'f') ? c - 'a' + 10 : -1;
-}
-
-/* Looks up name in "a=1&b=2" and stores the URL-decoded value.
- * A parameter without a value ("?stop") is present and empty.
- */
-static bool find_param(const char *params, const char *name, char *out, size_t out_size)
-{
-	size_t name_len = strlen(name);
-
-	for (const char *p = params; *p != 0;) {
-		const char *end = p + strcspn(p, "&");
-
-		if (strncmp(p, name, name_len) == 0 &&
-		    (p + name_len == end || p[name_len] == '=')) {
-			const char *v = p + name_len + (p[name_len] == '=' ? 1 : 0);
-			size_t n = 0;
-
-			while (v < end && n + 1 < out_size) {
-				if (*v == '%' && end - v >= 3 && hex_value(v[1]) >= 0 &&
-				    hex_value(v[2]) >= 0) {
-					out[n++] = (char)(hex_value(v[1]) << 4 | hex_value(v[2]));
-					v += 3;
-				} else {
-					out[n++] = (*v == '+') ? ' ' : *v;
-					v++;
-				}
-			}
-			out[n] = 0;
-			return true;
-		}
-		p = (*end == '&') ? end + 1 : end;
-	}
-	return false;
-}
-
 /* Parameter from the URL or from a form body, like server.arg() in the original. */
 static bool arg(const struct request *req, const char *name, char *out, size_t out_size)
 {
 	out[0] = 0;
-	return find_param(req->query, name, out, out_size) ||
-	       find_param(req->ep->body, name, out, out_size);
-}
-
-/* Like String::toInt() of the original: 0 if the text is not a number. */
-static long to_int(const char *text)
-{
-	return strtol(text, NULL, 10);
-}
-
-/* Value of "key" in a flat JSON object: {"key": "value"}. The original only
- * looks for the text "key":"value" and does not parse JSON either.
- */
-static bool json_string(const char *json, const char *key, char *out, size_t out_size)
-{
-	char pattern[24];
-	const char *p = json;
-
-	snprintf(pattern, sizeof(pattern), "\"%s\"", key);
-
-	while ((p = strstr(p, pattern)) != NULL) {
-		p += strlen(pattern);
-		while (isspace((unsigned char)*p)) {
-			p++;
-		}
-		if (*p != ':') {
-			continue;
-		}
-		p++;
-		while (isspace((unsigned char)*p)) {
-			p++;
-		}
-		if (*p != '"') {
-			continue;
-		}
-		p++;
-
-		const char *end = strchr(p, '"');
-
-		if (end == NULL) {
-			return false;
-		}
-
-		size_t n = MIN((size_t)(end - p), out_size - 1);
-
-		memcpy(out, p, n);
-		out[n] = 0;
-		return true;
-	}
-	return false;
-}
-
-/* Appends text to a JSON string, escaped like jsonEscape() of the original. */
-static size_t json_escape(char *out, size_t out_size, const char *text)
-{
-	size_t n = 0;
-
-	for (; *text != 0 && n + 7 < out_size; text++) {
-		unsigned char c = *text;
-
-		if (c == '\\' || c == '"') {
-			out[n++] = '\\';
-			out[n++] = c;
-		} else if (c < 0x20) {
-			n += snprintf(&out[n], out_size - n, "\\u%04x", c);
-		} else {
-			out[n++] = c;
-		}
-	}
-	out[n] = 0;
-	return n;
+	return http_find_param(req->query, name, out, out_size) ||
+	       http_find_param(req->ep->body, name, out, out_size);
 }
 
 /* ---- Commands -------------------------------------------------------- */
@@ -265,8 +153,8 @@ static void handle_cmd(struct request *req)
 	} else if (arg(req, "motor", motor, sizeof(motor)) &&
 		   arg(req, "value", value, sizeof(value))) {
 		/* Number 1..8 or name R1..L4 */
-		long number = to_int(motor);
-		long angle = to_int(value);
+		long number = http_to_int(motor);
+		long angle = http_to_int(value);
 		int id = (number >= 1 && number <= SERVO_COUNT) ? number - 1
 								  : servo_from_name(motor);
 
@@ -316,7 +204,7 @@ static void handle_set_settings(struct request *req)
 		if (arg(req, settings[i].name, value, sizeof(value))) {
 			struct input_msg in = {
 				.type = INPUT_SETTING,
-				.setting = {.id = settings[i].id, .value = to_int(value)},
+				.setting = {.id = settings[i].id, .value = http_to_int(value)},
 			};
 
 			publish(&in);
@@ -366,8 +254,8 @@ static void handle_command(struct request *req)
 		return;
 	}
 
-	has_command = json_string(req->ep->body, "command", command, sizeof(command));
-	has_face = json_string(req->ep->body, "face", face, sizeof(face));
+	has_command = http_json_string(req->ep->body, "command", command, sizeof(command));
+	has_face = http_json_string(req->ep->body, "face", face, sizeof(face));
 
 	if (!has_command && strstr(req->ep->body, "\"command\"") != NULL) {
 		reply(req, HTTP_400_BAD_REQUEST, hdr_json,
@@ -444,7 +332,7 @@ static void handle_wifi_scan(struct request *req)
 			break;
 		}
 		n += snprintf(&list[n], sizeof(list) - n, "%s{\"ssid\":\"", i > 0 ? "," : "");
-		n += json_escape(&list[n], sizeof(list) - n, scan.ap[i].ssid);
+		n += http_json_escape(&list[n], sizeof(list) - n, scan.ap[i].ssid);
 		n += snprintf(&list[n], sizeof(list) - n, "\",\"rssi\":%d,\"secure\":%s}",
 			      scan.ap[i].rssi, scan.ap[i].secure ? "true" : "false");
 	}
@@ -508,7 +396,7 @@ static void handle_wifi_status(struct request *req)
 	}
 	if (net.sta_connected) {
 		n += snprintf(&out[n], size - n, ",\"ssid\":\"");
-		n += json_escape(&out[n], size - n, net.ssid);
+		n += http_json_escape(&out[n], size - n, net.ssid);
 		n += snprintf(&out[n], size - n,
 			      "\",\"ip\":\"%u.%u.%u.%u\",\"host\":\"" HOSTNAME ".local\","
 			      "\"mdns\":%s,\"rssi\":%d",
