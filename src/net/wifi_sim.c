@@ -16,7 +16,9 @@
  *   anything else                 network not found
  *
  * A wrong password is rejected. Timing follows the original: a scan takes
- * a second, joining starts 300 ms after the request.
+ * a second, joining starts 300 ms after the request. As with the real
+ * Wi-Fi, a network joined through the web page is stored and joined again
+ * after a restart (the storage is the file flash.bin, see --flash).
  *
  * SPDX-License-Identifier: Apache-2.0
  */
@@ -28,6 +30,7 @@
 #include <zephyr/zbus/zbus.h>
 
 #include <sesame/channels.h>
+#include "wifi_store.h"
 
 LOG_MODULE_REGISTER(wifi_sim, LOG_LEVEL_INF);
 
@@ -53,6 +56,7 @@ static K_MUTEX_DEFINE(lock);
 static struct net_state_msg net;
 static struct wifi_scan_msg scan;
 static struct wifi_cmd_msg join; /* the request being worked on */
+static bool join_from_web;
 
 static void publish_net(void)
 {
@@ -100,13 +104,18 @@ static void join_done(struct k_work *work)
 	}
 
 	net.connecting = false;
-	net.last_error = error;
+	if (join_from_web) {
+		net.last_error = error;
+	}
 	net.sta_connected = error == WIFI_ERR_NONE;
 	if (net.sta_connected) {
 		memcpy(net.sta_ip, sta_ip, sizeof(net.sta_ip));
 		strcpy(net.ssid, join.ssid);
 		net.rssi = rssi;
 		LOG_INF("Joined \"%s\"", join.ssid);
+		if (join_from_web) {
+			wifi_store_save(join.ssid, join.psk);
+		}
 	} else {
 		memset(net.sta_ip, 0, sizeof(net.sta_ip));
 		LOG_WRN("Joining \"%s\" failed (%d)", join.ssid, error);
@@ -155,6 +164,7 @@ static void handle_command(struct k_work *work)
 				bool slow = strcmp(cmd.ssid, "SlowNet") == 0;
 
 				join = cmd;
+				join_from_web = true;
 				/* Joining another network ends the current link. */
 				net.sta_connected = false;
 				memset(net.sta_ip, 0, sizeof(net.sta_ip));
@@ -164,6 +174,9 @@ static void handle_command(struct k_work *work)
 				k_work_schedule(&join_work,
 						K_MSEC(slow ? JOIN_TIMEOUT_MS : JOIN_MS));
 			}
+			break;
+		case WIFI_CMD_FORGET:
+			wifi_store_forget();
 			break;
 		default:
 			break;
@@ -195,6 +208,13 @@ static void announce(struct k_work *work)
 	}
 	net.mdns = true;
 	publish_net();
+
+	/* The stored network is joined without the web interface knowing. */
+	if (wifi_store_load(join.ssid, join.psk)) {
+		join.type = WIFI_CMD_CONNECT;
+		join_from_web = false;
+		k_work_schedule(&join_work, K_MSEC(JOIN_MS));
+	}
 	k_mutex_unlock(&lock);
 	LOG_INF("Simulated Wi-Fi: access point \"" CONFIG_SESAME_AP_SSID "\"");
 }

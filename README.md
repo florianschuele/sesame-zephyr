@@ -99,8 +99,15 @@ west build -b esp32s2_lolin_mini -d build-esp -- \
     -DCONFIG_SESAME_WIFI_SSID=\"MyNetwork\" -DCONFIG_SESAME_WIFI_PSK=\"MyPassword\"
 ```
 
-A network chosen on the web page (Settings → WiFi) is not stored and is gone after a
-restart, as in the original.
+A network chosen on the web page (Settings → WiFi) is stored and joined again after a
+restart; it then takes precedence over `CONFIG_SESAME_WIFI_SSID`. `sesame wifi forget` in
+the shell removes it. The password is stored in the flash memory as it is, not encrypted.
+The original forgets such a network with the next restart; `CONFIG_SESAME_PERSIST_WIFI=n`
+gives that behaviour.
+
+If the network cannot be joined at startup, the robot stays with its own network until the
+next restart or until a network is chosen on the web page, as in the original. It does not
+keep trying, because every attempt briefly disturbs the devices connected to its own network.
 
 Wi-Fi is enabled automatically for every board whose devicetree has an enabled
 `espressif,esp32-wifi` node. It needs the binary blobs of Espressif once:
@@ -154,6 +161,8 @@ What is simulated:
   ./build-sim-window/zephyr/zephyr.exe -uart_stdinout
   ```
 - **Servos**: logged only (`LOG_DBG` in `src/motion/servo.c`).
+- **Flash**: the file `flash.bin` in the current directory holds the stored settings and
+  network. `--flash=<file>` uses another file, `--flash_erase` starts empty.
 
 ## Tests
 
@@ -168,6 +177,7 @@ runs everything that can be checked without a robot:
 | Pure functions: URL and JSON parsing, DNS responses, text over the face, name tables | `tests/unit` | ztest on `native_sim` |
 | System, motion and display working together over the channels, with recorded servos | `tests/integration` | ztest on `native_sim`, in simulated time: minutes of movement take a second |
 | HTTP interface against the behaviour of the original, including scanning and joining networks | `tools/check_http_api.py` | the application on `native_sim` |
+| What is remembered across restarts: settings, subtrim, the joined network | `tools/check_persistence.py` | the application on `native_sim`, restarted several times with the same storage file |
 
 The same runs on GitHub for every push to `main` and every pull request
 (`.github/workflows/ci.yml`), together with a build of the firmware for the S2 Mini and the
@@ -233,6 +243,7 @@ sesame set motor_delay <ms>         0..500
 sesame set subtrim <0-7> <degrees>  -90..90
 sesame set walk_cycles <n>
 sesame set face_fps <fps>
+sesame wifi forget          do not join the stored network after a restart
 sesame status
 ```
 
@@ -263,6 +274,10 @@ Compared with `sesame-firmware-main.ino` at commit `449ad1e`. Deliberate differe
   an empty `currentCommand` instead of the unknown text.
 - Settings are limited to the ranges above; values outside are clamped, not rejected.
   `walkCycles` and `faceFps` are stored and reported but, as in the original, have no effect.
+- Settings (including the subtrim of the servos) and the network joined on the web page
+  survive a restart. The settings are written two seconds after the last change. Switch
+  this off with `CONFIG_SESAME_PERSIST_SETTINGS=n` and `CONFIG_SESAME_PERSIST_WIFI=n`.
+- A request body of more than 384 bytes is answered with 413 instead of being processed.
 - The serial commands for walking (`rn wf`, ...) return at once and the robot walks until
   `sesame stop`.
 - The serial console is on UART pins instead of USB (see [Building](#building)).
@@ -278,10 +293,22 @@ Compared with `sesame-firmware-main.ino` at commit `449ad1e`. Deliberate differe
 | OLED SDA / SCL | 33 / 35 |
 | Shell TX / RX | 16 / 17 |
 
+## Memory
+
+The ESP32-S2 has about 290 KB of RAM for code that must run from RAM, data and stacks
+together. The firmware uses about 89 % of it; roughly 55 KB of that is the heap of the
+Wi-Fi driver. What is left (about 31 KB) is not used.
+
+The stack sizes are estimates and have not been measured on the robot yet. To do that,
+build with `-DCONFIG_THREAD_ANALYZER=y -DCONFIG_THREAD_ANALYZER_AUTO=y` and watch the log.
+The S2 Mini also has 2 MB of PSRAM that is not used; moving the Wi-Fi heap there would free
+most of the RAM, but needs the devicetree of the board extended and a robot to try it on.
+
 ## Next steps
 
-- Try Wi-Fi, captive portal and mDNS on the robot (so far built and checked on the PC only)
-- Persist settings and the joined network (Zephyr Settings)
+- Try Wi-Fi, captive portal, mDNS and the storage on the robot (so far built and checked
+  on the PC only)
+- Measure the stacks on the robot
 - Shell on the USB port once Zephyr supports USB on the ESP32-S2
 
 ## License

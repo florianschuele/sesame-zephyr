@@ -2,3 +2,5 @@ build*/
 __pycache__/
 *.pyc
 twister-out*/
+# storage of native_sim
+flash.bin

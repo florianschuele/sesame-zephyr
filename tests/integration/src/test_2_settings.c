@@ -164,7 +164,9 @@ ZTEST(s2_settings, test_wifi_commands_are_checked)
 
 	memset(&cmd, 0, sizeof(cmd));
 	zassert_equal(zbus_chan_pub(&wifi_cmd_chan, &cmd, K_MSEC(100)), -ENOMSG, "no command");
-	cmd.type = WIFI_CMD_CONNECT + 1;
+	cmd.type = WIFI_CMD_FORGET;
+	zassert_ok(zbus_chan_pub(&wifi_cmd_chan, &cmd, K_MSEC(100)));
+	cmd.type = WIFI_CMD_COUNT;
 	zassert_equal(zbus_chan_pub(&wifi_cmd_chan, &cmd, K_MSEC(100)), -ENOMSG);
 }
 

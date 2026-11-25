@@ -54,19 +54,27 @@ static const uint8_t index_html[] = {
 struct request;
 
 /* One per path. The server passes a resource to one client at a time, so
- * the buffers need no further protection.
+ * the body buffer needs no further protection. A body may arrive in several
+ * pieces, with requests for other paths in between – hence one buffer per
+ * path, but only for the paths that take a body at all.
  */
 struct endpoint {
 	void (*handle)(struct request *req);
+	char *body;      /* BODY_MAX + 1 bytes, NULL: bodies are ignored */
 	size_t body_len; /* stored in body */
 	size_t received; /* sent by the client, may be more */
-	char body[BODY_MAX + 1];
-	char reply[REPLY_MAX];
 };
+
+/* Responses are sent before the handler is called again (the server sends
+ * right after the callback returns, and it has a single thread), so one
+ * buffer serves all paths.
+ */
+static char reply_buf[REPLY_MAX];
 
 struct request {
 	struct endpoint *ep;
 	enum http_method method;
+	const char *body;  /* terminated, "" if there is none */
 	const char *path;  /* complete URL as sent by the client */
 	const char *query; /* part after '?', "" if there is none */
 	struct http_response_ctx *rsp;
@@ -102,7 +110,7 @@ static bool arg(const struct request *req, const char *name, char *out, size_t o
 {
 	out[0] = 0;
 	return http_find_param(req->query, name, out, out_size) ||
-	       http_find_param(req->ep->body, name, out, out_size);
+	       http_find_param(req->body, name, out, out_size);
 }
 
 /* ---- Commands -------------------------------------------------------- */
@@ -181,10 +189,10 @@ static void handle_get_settings(struct request *req)
 	struct settings_msg s = {0};
 
 	zbus_chan_read(&settings_chan, &s, CHAN_WAIT);
-	snprintf(req->ep->reply, sizeof(req->ep->reply),
+	snprintf(reply_buf, sizeof(reply_buf),
 		 "{\"frameDelay\":%u,\"walkCycles\":%u,\"motorCurrentDelay\":%u,\"faceFps\":%u}",
 		 s.frame_delay_ms, s.walk_cycles, s.motor_delay_ms, s.face_fps);
-	reply(req, HTTP_200_OK, hdr_json, req->ep->reply);
+	reply(req, HTTP_200_OK, hdr_json, reply_buf);
 }
 
 static void handle_set_settings(struct request *req)
@@ -222,8 +230,8 @@ static void handle_status(struct request *req)
 	struct motion_state_msg motion = {0};
 	struct face_state_msg face = {0};
 	struct net_state_msg net = {0};
-	char *out = req->ep->reply;
-	size_t size = sizeof(req->ep->reply);
+	char *out = reply_buf;
+	size_t size = sizeof(reply_buf);
 	size_t n;
 
 	zbus_chan_read(&motion_state_chan, &motion, CHAN_WAIT);
@@ -258,10 +266,10 @@ static void handle_command(struct request *req)
 		return;
 	}
 
-	has_command = http_json_string(req->ep->body, "command", command, sizeof(command));
-	has_face = http_json_string(req->ep->body, "face", face, sizeof(face));
+	has_command = http_json_string(req->body, "command", command, sizeof(command));
+	has_face = http_json_string(req->body, "face", face, sizeof(face));
 
-	if (!has_command && strstr(req->ep->body, "\"command\"") != NULL) {
+	if (!has_command && strstr(req->body, "\"command\"") != NULL) {
 		reply(req, HTTP_400_BAD_REQUEST, hdr_json,
 		      "{\"error\":\"Invalid command format\"}");
 		return;
@@ -380,7 +388,7 @@ static void handle_wifi_connect(struct request *req)
 		reply(req, HTTP_200_OK, hdr_json, "{\"success\":true,\"pending\":true}");
 	}
 	memset(psk, 0, sizeof(psk));
-	memset(req->ep->body, 0, sizeof(req->ep->body));
+	memset(req->ep->body, 0, BODY_MAX + 1); /* held the password */
 }
 
 static void handle_wifi_status(struct request *req)
@@ -391,8 +399,8 @@ static void handle_wifi_status(struct request *req)
 		[WIFI_ERR_TIMEOUT] = "Connection timed out",
 	};
 	struct net_state_msg net = {0};
-	char *out = req->ep->reply;
-	size_t size = sizeof(req->ep->reply);
+	char *out = reply_buf;
+	size_t size = sizeof(reply_buf);
 	size_t n;
 
 	zbus_chan_read(&net_state_chan, &net, CHAN_WAIT);
@@ -449,7 +457,7 @@ static int on_request(struct http_client_ctx *client, enum http_transaction_stat
 	/* For requests without a body the server passes the URL parameters
 	 * as data. They are taken from the URL below.
 	 */
-	if (has_body && request_ctx->data_len > 0) {
+	if (has_body && ep->body != NULL && request_ctx->data_len > 0) {
 		size_t len = request_ctx->data_len;
 
 		/* Not more than the announced body: the data may already
@@ -471,7 +479,9 @@ static int on_request(struct http_client_ctx *client, enum http_transaction_stat
 
 	bool too_large = ep->received > BODY_MAX;
 
-	ep->body[ep->body_len] = 0;
+	if (ep->body != NULL) {
+		ep->body[ep->body_len] = 0;
+	}
 	ep->body_len = 0;
 	ep->received = 0;
 
@@ -479,7 +489,7 @@ static int on_request(struct http_client_ctx *client, enum http_transaction_stat
 		/* Working with the first part of it, e.g. of a password,
 		 * would be worse than refusing.
 		 */
-		memset(ep->body, 0, sizeof(ep->body));
+		memset(ep->body, 0, BODY_MAX + 1);
 		response_ctx->status = HTTP_413_PAYLOAD_TOO_LARGE;
 		response_ctx->headers = hdr_text;
 		response_ctx->header_count = 1;
@@ -494,6 +504,7 @@ static int on_request(struct http_client_ctx *client, enum http_transaction_stat
 	struct request req = {
 		.ep = ep,
 		.method = client->method,
+		.body = ep->body != NULL ? ep->body : "",
 		.path = path,
 		.query = mark != NULL ? mark + 1 : "",
 		.rsp = response_ctx,
@@ -508,8 +519,8 @@ static int on_request(struct http_client_ctx *client, enum http_transaction_stat
 	(BIT(HTTP_GET) | BIT(HTTP_HEAD) | BIT(HTTP_POST) | BIT(HTTP_PUT) | BIT(HTTP_PATCH) |       \
 	 BIT(HTTP_DELETE) | BIT(HTTP_OPTIONS))
 
-#define ENDPOINT(_name, _handler)                                                                  \
-	static struct endpoint _name##_endpoint = {.handle = _handler};                            \
+#define ENDPOINT(_name, _handler, _body)                                                           \
+	static struct endpoint _name##_endpoint = {.handle = _handler, .body = _body};             \
 	static struct http_resource_detail_dynamic _name##_detail = {                              \
 		.common = {.type = HTTP_RESOURCE_TYPE_DYNAMIC,                                     \
 			   .bitmask_of_supported_http_methods = ANY_METHOD},                       \
@@ -517,24 +528,31 @@ static int on_request(struct http_client_ctx *client, enum http_transaction_stat
 		.user_data = &_name##_endpoint,                                                    \
 	}
 
+/* A path whose handler only looks at the URL. */
 #define ROUTE(_name, _path, _handler)                                                              \
-	ENDPOINT(_name, _handler);                                                                 \
+	ENDPOINT(_name, _handler, NULL);                                                           \
 	HTTP_RESOURCE_DEFINE(_name##_resource, sesame_http, _path, &_name##_detail)
 
-ENDPOINT(other, handle_other);
+/* A path whose handler also takes a form or JSON body. */
+#define ROUTE_WITH_BODY(_name, _path, _handler)                                                    \
+	static char _name##_body[BODY_MAX + 1];                                                    \
+	ENDPOINT(_name, _handler, _name##_body);                                                   \
+	HTTP_RESOURCE_DEFINE(_name##_resource, sesame_http, _path, &_name##_detail)
+
+ENDPOINT(other, handle_other, NULL);
 
 static uint16_t http_port = CONFIG_SESAME_HTTP_PORT;
 
 HTTP_SERVICE_DEFINE(sesame_http, NULL, &http_port, CONFIG_HTTP_SERVER_MAX_CLIENTS, 4, NULL,
 		    &other_detail.common, NULL);
 
-ROUTE(cmd, "/cmd", handle_cmd);
+ROUTE_WITH_BODY(cmd, "/cmd", handle_cmd);
 ROUTE(get_settings, "/getSettings", handle_get_settings);
-ROUTE(set_settings, "/setSettings", handle_set_settings);
+ROUTE_WITH_BODY(set_settings, "/setSettings", handle_set_settings);
 ROUTE(status, "/api/status", handle_status);
-ROUTE(command, "/api/command", handle_command);
+ROUTE_WITH_BODY(command, "/api/command", handle_command);
 ROUTE(wifi_scan, "/api/wifi/scan", handle_wifi_scan);
-ROUTE(wifi_connect, "/api/wifi/connect", handle_wifi_connect);
+ROUTE_WITH_BODY(wifi_connect, "/api/wifi/connect", handle_wifi_connect);
 ROUTE(wifi_status, "/api/wifi/status", handle_wifi_status);
 
 /* Announce the server like MDNS.addService("http", "tcp", 80) in the original. */

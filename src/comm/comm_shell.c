@@ -14,6 +14,7 @@
  *   sesame set subtrim <0-7> <degrees>
  *   sesame set walk_cycles <n>
  *   sesame set face_fps <fps>
+ *   sesame wifi forget          do not join the stored network after a restart
  *   sesame status
  *
  * With CONFIG_SESAME_SHELL_LEGACY the commands of the Arduino serial CLI
@@ -177,6 +178,21 @@ static int cmd_status(const struct shell *sh, size_t argc, char **argv)
 	return 0;
 }
 
+static int cmd_wifi_forget(const struct shell *sh, size_t argc, char **argv)
+{
+	static struct wifi_cmd_msg cmd; /* too large for the stack of the shell */
+
+	memset(&cmd, 0, sizeof(cmd));
+	cmd.type = WIFI_CMD_FORGET;
+
+	int err = zbus_chan_pub(&wifi_cmd_chan, &cmd, K_MSEC(100));
+
+	if (err) {
+		shell_error(sh, "Send failed (%d)", err);
+	}
+	return err;
+}
+
 /* Tab completion for actions and faces. */
 static void action_get(size_t idx, struct shell_static_entry *entry)
 {
@@ -199,12 +215,19 @@ static void face_get(size_t idx, struct shell_static_entry *entry)
 SHELL_DYNAMIC_CMD_CREATE(face_names, face_get);
 
 SHELL_STATIC_SUBCMD_SET_CREATE(
+	wifi_cmds,
+	SHELL_CMD_ARG(forget, NULL, "Do not join the stored network after a restart",
+		      cmd_wifi_forget, 1, 0),
+	SHELL_SUBCMD_SET_END);
+
+SHELL_STATIC_SUBCMD_SET_CREATE(
 	sesame_cmds,
 	SHELL_CMD_ARG(do, &action_names, "Run an action: do <action>", cmd_do, 2, 0),
 	SHELL_CMD_ARG(stop, NULL, "Stop the running movement", cmd_stop, 1, 0),
 	SHELL_CMD_ARG(face, &face_names, "Show a face: face <name>", cmd_face, 2, 0),
 	SHELL_CMD_ARG(servo, NULL, "Set a servo: servo <0-7|all> <degrees>", cmd_servo, 3, 0),
 	SHELL_CMD_ARG(set, NULL, "Change a setting: set <name> [index] <value>", cmd_set, 3, 1),
+	SHELL_CMD(wifi, &wifi_cmds, "Network: wifi forget", NULL),
 	SHELL_CMD_ARG(status, NULL, "Show the state", cmd_status, 1, 0),
 	SHELL_SUBCMD_SET_END);
 

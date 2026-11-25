@@ -44,6 +44,7 @@ endif()
 # Network
 target_sources_ifdef(CONFIG_SESAME_WIFI app PRIVATE src/net/wifi.c)
 target_sources_ifdef(CONFIG_SESAME_WIFI_SIM app PRIVATE src/net/wifi_sim.c)
+target_sources_ifdef(CONFIG_SESAME_PERSIST_WIFI app PRIVATE src/net/wifi_store.c)
 target_sources_ifdef(CONFIG_SESAME_CAPTIVE_DNS app PRIVATE
   src/net/captive_dns.c
   src/net/dns_reply.c

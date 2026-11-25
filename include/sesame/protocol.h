@@ -184,6 +184,8 @@ enum wifi_cmd_type {
 	WIFI_CMD_SCAN,         /* start a scan unless one is running */
 	WIFI_CMD_SCAN_RELEASE, /* results were delivered, drop them */
 	WIFI_CMD_CONNECT,      /* join .ssid with .psk (empty = open network) */
+	WIFI_CMD_FORGET,       /* do not join the stored network after a restart */
+	WIFI_CMD_COUNT,
 };
 
 struct wifi_cmd_msg {

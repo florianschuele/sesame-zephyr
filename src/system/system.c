@@ -6,6 +6,9 @@
  * what to do with them and is the only writer of motion_cmd_chan and
  * settings_chan.
  *
+ * The settings are stored two seconds after the last change and restored
+ * at startup (CONFIG_SESAME_PERSIST_SETTINGS).
+ *
  * It also decides when the network information scrolls over the face:
  * as in the original after 30 seconds without any input since startup,
  * until the first input arrives, and again right after a network was
@@ -39,7 +42,11 @@ ZBUS_CHAN_ADD_OBS(net_state_chan, system_sub, 3);
 #define HOSTNAME "sesame-robot"
 #endif
 
+/* A slider on the web page sends many values: store once it is quiet. */
+#define SAVE_DELAY_MS 2000
+
 static int64_t last_input_ms;
+static int64_t save_at_ms; /* 0 = nothing to store */
 static bool first_input;  /* an input arrived, the info stays hidden */
 static bool info_showing;
 static bool info_available; /* the network module has reported an address */
@@ -67,12 +74,77 @@ static void send_overlay(bool show)
 	zbus_chan_pub(&overlay_chan, &msg, PUB_TIMEOUT);
 }
 
-static void apply_setting(enum setting_id id, uint8_t index, int32_t value)
+/* ---- Settings storage ------------------------------------------------ */
+
+#ifdef CONFIG_SESAME_PERSIST_SETTINGS
+
+#include <zephyr/settings/settings.h>
+
+#define SETTINGS_KEY "sesame/settings"
+
+/* Called by settings_load_subtree() with what is stored. */
+static int on_stored_settings(const char *name, size_t len, settings_read_cb read_cb,
+			      void *cb_arg)
 {
 	struct settings_msg s;
 
+	ARG_UNUSED(name);
+
+	/* Another size: stored by a firmware with other settings. The
+	 * validator of the channel refuses values that are out of range.
+	 */
+	if (len != sizeof(s) || read_cb(cb_arg, &s, sizeof(s)) != sizeof(s) ||
+	    zbus_chan_pub(&settings_chan, &s, PUB_TIMEOUT) != 0) {
+		LOG_WRN("Stored settings ignored");
+	}
+	return 0;
+}
+
+SETTINGS_STATIC_HANDLER_DEFINE(sesame_settings, SETTINGS_KEY, NULL, on_stored_settings, NULL,
+			       NULL);
+
+static void load_settings(void)
+{
+	if (settings_subsys_init() != 0 || settings_load_subtree(SETTINGS_KEY) != 0) {
+		LOG_WRN("Settings storage not available");
+	}
+}
+
+static void store_settings(void)
+{
+	struct settings_msg s;
+
+	zbus_chan_read(&settings_chan, &s, PUB_TIMEOUT);
+
+	int err = settings_save_one(SETTINGS_KEY, &s, sizeof(s));
+
+	if (err) {
+		LOG_WRN("Settings not stored (%d)", err);
+	} else {
+		LOG_INF("Settings stored");
+	}
+}
+
+#else
+
+static void load_settings(void)
+{
+}
+
+static void store_settings(void)
+{
+}
+
+#endif /* CONFIG_SESAME_PERSIST_SETTINGS */
+
+static void apply_setting(enum setting_id id, uint8_t index, int32_t value)
+{
+	struct settings_msg s;
+	struct settings_msg before;
+
 	/* Only the system writes settings_chan, so read-modify-write is safe. */
 	zbus_chan_read(&settings_chan, &s, PUB_TIMEOUT);
+	before = s;
 
 	/* Clamp instead of reject: the original takes any number. */
 	switch (id) {
@@ -95,10 +167,16 @@ static void apply_setting(enum setting_id id, uint8_t index, int32_t value)
 		return;
 	}
 
+	if (memcmp(&s, &before, sizeof(s)) == 0) {
+		return; /* nothing new, nothing to store */
+	}
+
 	int err = zbus_chan_pub(&settings_chan, &s, PUB_TIMEOUT);
 
 	if (err) {
 		LOG_ERR("settings_chan: %d", err);
+	} else if (IS_ENABLED(CONFIG_SESAME_PERSIST_SETTINGS)) {
+		save_at_ms = k_uptime_get() + SAVE_DELAY_MS;
 	}
 }
 
@@ -159,13 +237,21 @@ static void record_input(void)
 	}
 }
 
-/* Time until the info has to be shown, K_FOREVER if that will not happen. */
-static k_timeout_t info_timeout(void)
+/* Time until the thread has something to do without a message: show the
+ * info or store the settings.
+ */
+static k_timeout_t next_timeout(void)
 {
-	if (first_input || info_showing || !info_available) {
-		return K_FOREVER;
+	int64_t now = k_uptime_get();
+	int64_t at = INT64_MAX;
+
+	if (!first_input && !info_showing && info_available) {
+		at = last_input_ms + INFO_IDLE_MS;
 	}
-	return K_MSEC(MAX(last_input_ms + INFO_IDLE_MS - k_uptime_get(), 0));
+	if (save_at_ms != 0) {
+		at = MIN(at, save_at_ms);
+	}
+	return at == INT64_MAX ? K_FOREVER : K_MSEC(MAX(at - now, 0));
 }
 
 /* ---- Input ----------------------------------------------------------- */
@@ -204,13 +290,15 @@ static void system_thread(void *p1, void *p2, void *p3)
 		struct net_state_msg net;
 	} msg;
 
+	load_settings();
+
 	/* As in the original: show the rest face at startup, do not move the servos. */
 	send_face(FACE_REST, FACE_MODE_LOOP);
 	last_input_ms = k_uptime_get();
 	LOG_INF("Sesame ready");
 
 	for (;;) {
-		int err = zbus_sub_wait_msg(&system_sub, &chan, &msg, info_timeout());
+		int err = zbus_sub_wait_msg(&system_sub, &chan, &msg, next_timeout());
 
 		if (err == 0 && chan == &input_chan) {
 			handle_input(&msg.input);
@@ -222,7 +310,11 @@ static void system_thread(void *p1, void *p2, void *p3)
 		    k_uptime_get() - last_input_ms >= INFO_IDLE_MS) {
 			send_overlay(true);
 		}
+		if (save_at_ms != 0 && k_uptime_get() >= save_at_ms) {
+			save_at_ms = 0;
+			store_settings();
+		}
 	}
 }
 
-K_THREAD_DEFINE(system_tid, 2048, system_thread, NULL, NULL, NULL, 6, 0, 0);
+K_THREAD_DEFINE(system_tid, 3072, system_thread, NULL, NULL, NULL, 6, 0, 0);

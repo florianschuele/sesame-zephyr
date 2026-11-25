@@ -12,7 +12,9 @@
  * the attempt starts 300 ms after the request (the HTTP response has to
  * leave first, the access point may change its channel), has 15 seconds,
  * and the result is the "connecting" flag and "last_error" in
- * net_state_chan. Such a network is not stored and is gone after a restart.
+ * net_state_chan. With CONFIG_SESAME_PERSIST_WIFI such a network is stored
+ * and joined again after a restart; it then takes precedence over
+ * CONFIG_SESAME_WIFI_SSID.
  *
  * SPDX-License-Identifier: Apache-2.0
  */
@@ -28,6 +30,7 @@
 #include <zephyr/zbus/zbus.h>
 
 #include <sesame/channels.h>
+#include "wifi_store.h"
 
 LOG_MODULE_REGISTER(wifi, LOG_LEVEL_INF);
 
@@ -280,6 +283,9 @@ static void join_end(enum wifi_error error)
 	joined = error == WIFI_ERR_NONE;
 	if (join_from_web) {
 		net.last_error = error;
+		if (joined) {
+			wifi_store_save(join_ssid, join_psk);
+		}
 	}
 	net.connecting = false;
 	join = JOIN_IDLE;
@@ -438,6 +444,8 @@ static void on_event(const struct event *ev)
 			if (scan.state == WIFI_SCAN_DONE) {
 				set_scan_state(WIFI_SCAN_IDLE);
 			}
+		} else if (ev->cmd.type == WIFI_CMD_FORGET) {
+			wifi_store_forget();
 		} else if (ev->cmd.type == WIFI_CMD_CONNECT &&
 			   (join == JOIN_IDLE || !join_from_web)) {
 			/* Also replaces the attempt from startup, which the
@@ -545,7 +553,14 @@ static void wifi_thread(void *p1, void *p2, void *p3)
 	start_ap();
 	publish_net();
 
-	if (sizeof(CONFIG_SESAME_WIFI_SSID) > 1) {
+	/* The network chosen on the web page, else the one built in. */
+	static char ssid[WIFI_SSID_MAX + 1];
+	static char psk[WIFI_PSK_MAX + 1];
+
+	if (wifi_store_load(ssid, psk)) {
+		join_request(ssid, psk, false);
+		memset(psk, 0, sizeof(psk));
+	} else if (sizeof(CONFIG_SESAME_WIFI_SSID) > 1) {
 		join_request(CONFIG_SESAME_WIFI_SSID, CONFIG_SESAME_WIFI_PSK, false);
 	}
 

@@ -108,7 +108,7 @@ static bool wifi_cmd_valid(const void *msg, size_t size)
 	ARG_UNUSED(size);
 
 	/* Both strings must end inside their buffers. */
-	return cmd->type >= WIFI_CMD_SCAN && cmd->type <= WIFI_CMD_CONNECT &&
+	return cmd->type >= WIFI_CMD_SCAN && cmd->type < WIFI_CMD_COUNT &&
 	       memchr(cmd->ssid, 0, sizeof(cmd->ssid)) != NULL &&
 	       memchr(cmd->psk, 0, sizeof(cmd->psk)) != NULL &&
 	       (cmd->type != WIFI_CMD_CONNECT || cmd->ssid[0] != 0);

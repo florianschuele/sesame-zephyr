@@ -74,6 +74,24 @@ config SESAME_DISPLAY_DUMP
 	help
 	  For targets without a display to look at.
 
+config SESAME_PERSIST_SETTINGS
+	bool "Keep the settings across restarts"
+	default y
+	depends on SETTINGS
+	help
+	  Frame delay, motor delay, walk cycles, face speed and the subtrim
+	  of the servos are stored two seconds after the last change and
+	  restored at startup. The original forgets them.
+
+config SESAME_PERSIST_WIFI
+	bool "Join the network chosen on the web page again after a restart"
+	default y
+	depends on SETTINGS
+	help
+	  The original forgets such a network with the next restart. Note
+	  that the password is stored in the flash memory as it is, not
+	  encrypted. "sesame wifi forget" in the shell removes it.
+
 config SESAME_HTTP
 	bool "HTTP API and web interface"
 	default y
