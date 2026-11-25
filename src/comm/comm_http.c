@@ -43,7 +43,7 @@ LOG_MODULE_REGISTER(comm_http, LOG_LEVEL_INF);
 #endif
 
 #define BODY_MAX  384
-#define REPLY_MAX 320
+#define REPLY_MAX 448
 #define ARG_MAX   96
 #define CHAN_WAIT K_MSEC(100)
 
@@ -58,7 +58,8 @@ struct request;
  */
 struct endpoint {
 	void (*handle)(struct request *req);
-	size_t body_len;
+	size_t body_len; /* stored in body */
+	size_t received; /* sent by the client, may be more */
 	char body[BODY_MAX + 1];
 	char reply[REPLY_MAX];
 };
@@ -177,7 +178,7 @@ static void handle_cmd(struct request *req)
 
 static void handle_get_settings(struct request *req)
 {
-	struct settings_msg s;
+	struct settings_msg s = {0};
 
 	zbus_chan_read(&settings_chan, &s, CHAN_WAIT);
 	snprintf(req->ep->reply, sizeof(req->ep->reply),
@@ -215,29 +216,32 @@ static void handle_set_settings(struct request *req)
 
 static void handle_status(struct request *req)
 {
-	struct motion_state_msg motion;
-	struct face_state_msg face;
-	struct net_state_msg net;
+	/* Zeroed: should a channel be busy for too long, the answer is at
+	 * least well defined.
+	 */
+	struct motion_state_msg motion = {0};
+	struct face_state_msg face = {0};
+	struct net_state_msg net = {0};
 	char *out = req->ep->reply;
 	size_t size = sizeof(req->ep->reply);
-	int n;
+	size_t n;
 
 	zbus_chan_read(&motion_state_chan, &motion, CHAN_WAIT);
 	zbus_chan_read(&face_state_chan, &face, CHAN_WAIT);
 	zbus_chan_read(&net_state_chan, &net, CHAN_WAIT);
 
-	n = snprintf(out, size,
-		     "{\"currentCommand\":\"%s\",\"currentFace\":\"%s\",\"networkConnected\":%s,"
-		     "\"apIP\":\"%u.%u.%u.%u\"",
-		     /* "stop" is never a current command in the original */
-		     motion.action <= MOTION_SERVO ? "" : motion_action_name(motion.action),
-		     face_name(face.face), net.sta_connected ? "true" : "false", net.ap_ip[0],
-		     net.ap_ip[1], net.ap_ip[2], net.ap_ip[3]);
+	n = http_append(out, size, 0,
+			"{\"currentCommand\":\"%s\",\"currentFace\":\"%s\","
+			"\"networkConnected\":%s,\"apIP\":\"%u.%u.%u.%u\"",
+			/* "stop" is never a current command in the original */
+			motion.action <= MOTION_SERVO ? "" : motion_action_name(motion.action),
+			face_name(face.face), net.sta_connected ? "true" : "false", net.ap_ip[0],
+			net.ap_ip[1], net.ap_ip[2], net.ap_ip[3]);
 	if (net.sta_connected) {
-		n += snprintf(&out[n], size - n, ",\"networkIP\":\"%u.%u.%u.%u\"", net.sta_ip[0],
-			      net.sta_ip[1], net.sta_ip[2], net.sta_ip[3]);
+		n = http_append(out, size, n, ",\"networkIP\":\"%u.%u.%u.%u\"", net.sta_ip[0],
+				net.sta_ip[1], net.sta_ip[2], net.sta_ip[3]);
 	}
-	snprintf(&out[n], size - n, "}");
+	http_append(out, size, n, "}");
 	reply(req, HTTP_200_OK, hdr_json, out);
 }
 
@@ -310,9 +314,10 @@ static void handle_wifi_scan(struct request *req)
 {
 	static struct wifi_scan_msg scan;
 	static char list[2048];
-	struct net_state_msg net;
-	size_t n = 0;
+	struct net_state_msg net = {0};
+	size_t n;
 
+	memset(&scan, 0, sizeof(scan));
 	zbus_chan_read(&wifi_scan_chan, &scan, CHAN_WAIT);
 	zbus_chan_read(&net_state_chan, &net, CHAN_WAIT);
 
@@ -325,18 +330,21 @@ static void handle_wifi_scan(struct request *req)
 		return;
 	}
 
-	list[n++] = '[';
+	n = http_append(list, sizeof(list), 0, "[");
 	for (int i = 0; i < scan.count && i < WIFI_SCAN_MAX; i++) {
-		/* Room for the longest possible entry? */
+		/* Only complete entries: room for the longest possible one
+		 * (every character of the name escaped) and the closing "]"?
+		 */
 		if (sizeof(list) - n < WIFI_SSID_MAX * 6 + 48) {
 			break;
 		}
-		n += snprintf(&list[n], sizeof(list) - n, "%s{\"ssid\":\"", i > 0 ? "," : "");
+		scan.ap[i].ssid[WIFI_SSID_MAX] = 0;
+		n = http_append(list, sizeof(list), n, "%s{\"ssid\":\"", i > 0 ? "," : "");
 		n += http_json_escape(&list[n], sizeof(list) - n, scan.ap[i].ssid);
-		n += snprintf(&list[n], sizeof(list) - n, "\",\"rssi\":%d,\"secure\":%s}",
-			      scan.ap[i].rssi, scan.ap[i].secure ? "true" : "false");
+		n = http_append(list, sizeof(list), n, "\",\"rssi\":%d,\"secure\":%s}",
+				scan.ap[i].rssi, scan.ap[i].secure ? "true" : "false");
 	}
-	list[n++] = ']';
+	n = http_append(list, sizeof(list), n, "]");
 
 	wifi_command(WIFI_CMD_SCAN_RELEASE, "", "");
 	reply_raw(req, HTTP_200_OK, hdr_json, list, n);
@@ -346,7 +354,7 @@ static void handle_wifi_connect(struct request *req)
 {
 	char ssid[WIFI_SSID_MAX + 1];
 	char psk[WIFI_PSK_MAX + 1];
-	struct net_state_msg net;
+	struct net_state_msg net = {0};
 
 	if (req->method != HTTP_POST) {
 		reply(req, HTTP_405_METHOD_NOT_ALLOWED, hdr_json,
@@ -382,28 +390,29 @@ static void handle_wifi_status(struct request *req)
 		[WIFI_ERR_REJECTED] = "Wrong password or connection rejected",
 		[WIFI_ERR_TIMEOUT] = "Connection timed out",
 	};
-	struct net_state_msg net;
+	struct net_state_msg net = {0};
 	char *out = req->ep->reply;
 	size_t size = sizeof(req->ep->reply);
-	int n;
+	size_t n;
 
 	zbus_chan_read(&net_state_chan, &net, CHAN_WAIT);
+	net.ssid[WIFI_SSID_MAX] = 0;
 
-	n = snprintf(out, size, "{\"connected\":%s,\"connecting\":%s",
-		     net.sta_connected ? "true" : "false", net.connecting ? "true" : "false");
+	n = http_append(out, size, 0, "{\"connected\":%s,\"connecting\":%s",
+			net.sta_connected ? "true" : "false", net.connecting ? "true" : "false");
 	if (net.last_error != WIFI_ERR_NONE && net.last_error < ARRAY_SIZE(errors)) {
-		n += snprintf(&out[n], size - n, ",\"lastError\":\"%s\"", errors[net.last_error]);
+		n = http_append(out, size, n, ",\"lastError\":\"%s\"", errors[net.last_error]);
 	}
 	if (net.sta_connected) {
-		n += snprintf(&out[n], size - n, ",\"ssid\":\"");
+		n = http_append(out, size, n, ",\"ssid\":\"");
 		n += http_json_escape(&out[n], size - n, net.ssid);
-		n += snprintf(&out[n], size - n,
-			      "\",\"ip\":\"%u.%u.%u.%u\",\"host\":\"" HOSTNAME ".local\","
-			      "\"mdns\":%s,\"rssi\":%d",
-			      net.sta_ip[0], net.sta_ip[1], net.sta_ip[2], net.sta_ip[3],
-			      net.mdns ? "true" : "false", net.rssi);
+		n = http_append(out, size, n,
+				"\",\"ip\":\"%u.%u.%u.%u\",\"host\":\"" HOSTNAME ".local\","
+				"\"mdns\":%s,\"rssi\":%d",
+				net.sta_ip[0], net.sta_ip[1], net.sta_ip[2], net.sta_ip[3],
+				net.mdns ? "true" : "false", net.rssi);
 	}
-	snprintf(&out[n], size - n, "}");
+	http_append(out, size, n, "}");
 	reply(req, HTTP_200_OK, hdr_json, out);
 }
 
@@ -433,6 +442,7 @@ static int on_request(struct http_client_ctx *client, enum http_transaction_stat
 	if (status == HTTP_SERVER_TRANSACTION_ABORTED ||
 	    status == HTTP_SERVER_TRANSACTION_COMPLETE) {
 		ep->body_len = 0;
+		ep->received = 0;
 		return 0;
 	}
 
@@ -440,7 +450,17 @@ static int on_request(struct http_client_ctx *client, enum http_transaction_stat
 	 * as data. They are taken from the URL below.
 	 */
 	if (has_body && request_ctx->data_len > 0) {
-		size_t n = MIN(request_ctx->data_len, BODY_MAX - ep->body_len);
+		size_t len = request_ctx->data_len;
+
+		/* Not more than the announced body: the data may already
+		 * contain the next request of the same connection.
+		 */
+		if (client->content_len > 0) {
+			len = MIN(len, client->content_len - MIN(ep->received, client->content_len));
+		}
+		ep->received += len;
+
+		size_t n = MIN(len, BODY_MAX - ep->body_len);
 
 		memcpy(&ep->body[ep->body_len], request_ctx->data, n);
 		ep->body_len += n;
@@ -448,8 +468,26 @@ static int on_request(struct http_client_ctx *client, enum http_transaction_stat
 	if (status != HTTP_SERVER_REQUEST_DATA_FINAL) {
 		return 0;
 	}
+
+	bool too_large = ep->received > BODY_MAX;
+
 	ep->body[ep->body_len] = 0;
 	ep->body_len = 0;
+	ep->received = 0;
+
+	if (too_large) {
+		/* Working with the first part of it, e.g. of a password,
+		 * would be worse than refusing.
+		 */
+		memset(ep->body, 0, sizeof(ep->body));
+		response_ctx->status = HTTP_413_PAYLOAD_TOO_LARGE;
+		response_ctx->headers = hdr_text;
+		response_ctx->header_count = 1;
+		response_ctx->body = (const uint8_t *)"Body too large";
+		response_ctx->body_len = sizeof("Body too large") - 1;
+		response_ctx->final_chunk = true;
+		return 0;
+	}
 
 	const char *path = (const char *)client->url_buffer;
 	const char *mark = strchr(path, '?');

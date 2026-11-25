@@ -119,3 +119,24 @@ size_t http_json_escape(char *out, size_t out_size, const char *text)
 	}
 	return n;
 }
+
+size_t http_append(char *out, size_t size, size_t n, const char *fmt, ...)
+{
+	va_list args;
+	int written;
+
+	if (size == 0 || n >= size - 1) {
+		return n;
+	}
+
+	va_start(args, fmt);
+	written = vsnprintf(&out[n], size - n, fmt, args);
+	va_end(args);
+
+	if (written < 0) {
+		out[n] = 0;
+		return n;
+	}
+	/* vsnprintf() returns what it would have written without the limit. */
+	return (size_t)written < size - n ? n + written : size - 1;
+}

@@ -226,3 +226,49 @@ ZTEST(http_util, test_escape_never_overflows)
 		zassert_equal(n % 6, 0);
 	}
 }
+
+/* ---- http_append ----------------------------------------------------- */
+
+ZTEST(http_util, test_append_chains)
+{
+	char out[32];
+	size_t n;
+
+	n = http_append(out, sizeof(out), 0, "{\"a\":%d", 1);
+	n = http_append(out, sizeof(out), n, ",\"b\":\"%s\"", "x");
+	n = http_append(out, sizeof(out), n, "}");
+
+	zassert_str_equal(out, "{\"a\":1,\"b\":\"x\"}");
+	zassert_equal(n, strlen(out));
+}
+
+ZTEST(http_util, test_append_cuts_instead_of_overflowing)
+{
+	char out[12];
+	size_t n = 0;
+
+	memset(out, 'x', sizeof(out));
+
+	/* Much more than fits, in several steps – as a status response with
+	 * a long network name would be.
+	 */
+	for (int i = 0; i < 10; i++) {
+		n = http_append(out, 8, n, "%s", "abcde");
+		zassert_true(n <= 7, "step %d: %zu characters", i, n);
+		zassert_equal(out[n], 0, "step %d: not terminated", i);
+		zassert_equal(strlen(out), n);
+	}
+	zassert_str_equal(out, "abcdeab");
+	zassert_equal(out[8], 'x', "wrote behind the buffer");
+}
+
+ZTEST(http_util, test_append_with_no_room)
+{
+	char out[4] = "abc";
+
+	zassert_equal(http_append(out, sizeof(out), 3, "%d", 12345), 3);
+	zassert_str_equal(out, "abc");
+
+	zassert_equal(http_append(out, 0, 0, "x"), 0, "no buffer at all");
+	zassert_equal(http_append(out, 1, 0, "x"), 0, "room for the terminator only");
+}

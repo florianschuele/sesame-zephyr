@@ -225,6 +225,11 @@ def main():
     expect(base, "GET /api/command -> 405", "/api/command", 405, "application/json",
            '{"error":"Method not allowed"}')
     post_json(base, "empty object", {}, 400, '{"error":"Missing command field"}')
+    expect(base, "body too large -> 413", "/api/command", 413, "text/plain", "Body too large",
+           data=b'{"face":"happy","padding":"' + b"x" * 400 + b'"}',
+           content_type="application/json")
+    post_json(base, "next request after that is fine", {"command": "stop"}, 200,
+              '{"status":"ok","message":"Command stopped"}')
     post_json(base, "face only", {"face": "happy"}, 200,
               '{"status":"ok","message":"Face updated"}')
     time.sleep(0.2)

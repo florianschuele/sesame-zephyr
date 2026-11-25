@@ -10,6 +10,7 @@
 #ifndef SESAME_HTTP_UTIL_H_
 #define SESAME_HTTP_UTIL_H_
 
+#include <stdarg.h>
 #include <stdbool.h>
 #include <stddef.h>
 
@@ -32,5 +33,13 @@ bool http_json_string(const char *json, const char *key, char *out, size_t out_s
  * the original. Always terminates out; returns the number of characters.
  */
 size_t http_json_escape(char *out, size_t out_size, const char *text);
+
+/* Appends formatted text to out, which holds n characters so far and has
+ * room for size bytes. Returns the new number of characters. Text that does
+ * not fit is cut; the result is always terminated and never longer than
+ * size - 1, so calls can be chained without checks.
+ */
+size_t http_append(char *out, size_t size, size_t n, const char *fmt, ...)
+	__attribute__((format(printf, 4, 5)));
 
 #endif /* SESAME_HTTP_UTIL_H_ */

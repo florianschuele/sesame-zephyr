@@ -34,6 +34,7 @@ LOG_MODULE_REGISTER(wifi, LOG_LEVEL_INF);
 #define JOIN_START_DELAY_MS 300
 #define JOIN_RETRY_MS       500
 #define JOIN_TIMEOUT_MS     15000
+#define SCAN_TIMEOUT_MS     10000
 #define LINK_CHECK_MS       5000
 #define RSSI_STEP           4 /* report changes of the signal strength from this size on */
 #define AP_CHANNEL          1 /* default of the original */
@@ -70,6 +71,8 @@ static struct net_mgmt_event_callback ipv4_cb;
 static struct net_state_msg net;
 static enum join_state join;
 static bool join_from_web; /* the web interface waits for the result */
+static bool joined;        /* join_ssid is the network we are linked to */
+static int64_t scan_deadline_ms;
 static int64_t join_next_ms;
 static int64_t join_deadline_ms;
 static char join_ssid[WIFI_SSID_MAX + 1];
@@ -237,6 +240,19 @@ static void start_ap(void)
 
 static void join_request(const char *ssid, const char *psk, bool from_web)
 {
+	/* The current link, or an attempt that is still running, ends here –
+	 * as with WiFi.begin() in the original. From now on addresses and
+	 * results of the old network are not ours.
+	 */
+	if (joined || join != JOIN_IDLE) {
+		(void)net_mgmt(NET_REQUEST_WIFI_DISCONNECT, sta_iface, NULL, 0);
+	}
+	joined = false;
+	net.sta_connected = false;
+	memset(net.sta_ip, 0, sizeof(net.sta_ip));
+
+	memset(join_ssid, 0, sizeof(join_ssid));
+	memset(join_psk, 0, sizeof(join_psk));
 	strncpy(join_ssid, ssid, sizeof(join_ssid) - 1);
 	strncpy(join_psk, psk, sizeof(join_psk) - 1);
 	join_from_web = from_web;
@@ -249,6 +265,9 @@ static void join_request(const char *ssid, const char *psk, bool from_web)
 	publish_net();
 }
 
+/* A failed attempt at startup is not repeated: like the original, the
+ * robot then stays with its own network until the next restart.
+ */
 static void join_end(enum wifi_error error)
 {
 	if (error != WIFI_ERR_NONE) {
@@ -258,6 +277,7 @@ static void join_end(enum wifi_error error)
 		net.sta_connected = false;
 		memset(net.sta_ip, 0, sizeof(net.sta_ip));
 	}
+	joined = error == WIFI_ERR_NONE;
 	if (join_from_web) {
 		net.last_error = error;
 	}
@@ -285,6 +305,15 @@ static void join_start(void)
 	if (err == 0) {
 		LOG_INF("Joining \"%s\"", join_ssid);
 		join = JOIN_RUNNING;
+		return;
+	}
+
+	if (err != -EALREADY && err != -EBUSY && err != -EAGAIN) {
+		/* The driver does not take the request at all, e.g. a
+		 * password of the wrong length. Trying again will not help.
+		 */
+		LOG_WRN("Connect: %d", err);
+		join_end(WIFI_ERR_REJECTED);
 		return;
 	}
 
@@ -332,6 +361,15 @@ static int read_rssi(void)
 
 static void on_address(const uint8_t ip[4])
 {
+	/* Addresses also arrive when a lease is renewed, and late ones from a
+	 * network we have left or given up. Only two cases are ours: the
+	 * attempt that is running, and the network we are linked to (the
+	 * driver reconnected by itself).
+	 */
+	if (join == JOIN_QUEUED || (join == JOIN_IDLE && !joined)) {
+		return;
+	}
+
 	LOG_INF("Joined \"%s\": %u.%u.%u.%u", join_ssid, ip[0], ip[1], ip[2], ip[3]);
 
 	net.sta_connected = true;
@@ -378,6 +416,7 @@ static void start_scan(void)
 	}
 
 	set_scan_state(WIFI_SCAN_RUNNING);
+	scan_deadline_ms = k_uptime_get() + SCAN_TIMEOUT_MS;
 
 	int err = net_mgmt(NET_REQUEST_WIFI_SCAN, sta_iface, NULL, 0);
 
@@ -399,7 +438,11 @@ static void on_event(const struct event *ev)
 			if (scan.state == WIFI_SCAN_DONE) {
 				set_scan_state(WIFI_SCAN_IDLE);
 			}
-		} else if (ev->cmd.type == WIFI_CMD_CONNECT && join == JOIN_IDLE) {
+		} else if (ev->cmd.type == WIFI_CMD_CONNECT &&
+			   (join == JOIN_IDLE || !join_from_web)) {
+			/* Also replaces the attempt from startup, which the
+			 * web interface does not know about.
+			 */
 			join_request(ev->cmd.ssid, ev->cmd.psk, true);
 		}
 		break;
@@ -424,8 +467,21 @@ static void on_time(int64_t now)
 {
 	static int64_t next_check_ms;
 
+	/* The end of a scan may get lost (full queue, driver): do not wait
+	 * for it forever, later scans would all be refused.
+	 */
+	if (scan.state == WIFI_SCAN_RUNNING && now >= scan_deadline_ms) {
+		LOG_WRN("Scan did not finish");
+		set_scan_state(WIFI_SCAN_DONE);
+	}
+
 	if (join == JOIN_QUEUED && now >= join_next_ms) {
-		join_start();
+		if (scan.state == WIFI_SCAN_RUNNING) {
+			/* Connecting would abort the scan in the driver. */
+			join_next_ms = now + JOIN_RETRY_MS;
+		} else {
+			join_start();
+		}
 	}
 	if (join != JOIN_IDLE && now >= join_deadline_ms) {
 		join_end(WIFI_ERR_TIMEOUT);
@@ -454,6 +510,9 @@ static k_timeout_t next_timeout(int64_t now)
 	}
 	if (join != JOIN_IDLE) {
 		wait = MIN(wait, join_deadline_ms - now);
+	}
+	if (scan.state == WIFI_SCAN_RUNNING) {
+		wait = MIN(wait, scan_deadline_ms - now);
 	}
 	return K_MSEC(MAX(wait, 0));
 }
