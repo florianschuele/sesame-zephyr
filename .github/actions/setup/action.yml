@@ -49,11 +49,15 @@ runs:
       run: |
         west init -l sesame-zephyr
         west update --narrow -o=--depth=1
-        west blobs fetch hal_espressif
 
     - name: Install Python packages of Zephyr and the modules
       shell: bash
       run: west packages pip --install
+
+    # Needs the Python packages installed above.
+    - name: Fetch the Wi-Fi blobs of Espressif
+      shell: bash
+      run: west blobs fetch hal_espressif
 
     - name: Cache Zephyr SDK
       if: inputs.toolchains != ''
