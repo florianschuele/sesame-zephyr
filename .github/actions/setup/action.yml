@@ -52,7 +52,9 @@ runs:
 
     - name: Install Python packages of Zephyr and the modules
       shell: bash
-      run: west packages pip --install
+      # The Python of setup-python belongs to this job alone, so there is
+      # no need for a virtual environment on top of it.
+      run: west packages pip --install --ignore-venv-check
 
     # Needs the Python packages installed above.
     - name: Fetch the Wi-Fi blobs of Espressif
