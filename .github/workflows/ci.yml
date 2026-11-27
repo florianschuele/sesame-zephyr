@@ -58,6 +58,11 @@ jobs:
             artifact: s2-mini
             board: esp32s2_lolin_mini
             toolchain: xtensa-espressif_esp32s2_zephyr-elf
+          - name: Quadruped Power v1
+            artifact: quadruped-power-v1
+            board: esp32s2_lolin_mini
+            toolchain: xtensa-espressif_esp32s2_zephyr-elf
+            args: -DEXTRA_DTC_OVERLAY_FILE=boards/quadruped_power_v1.overlay
           - name: Distro Board V3
             artifact: distro-v3
             board: esp32s3_devkitc/esp32s3/procpu

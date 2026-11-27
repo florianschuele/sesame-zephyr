@@ -1,0 +1,50 @@
+/*
+ * Sesame on the Quadruped Power v1.0 board: an S2 Mini
+ * (boards/esp32s2_lolin_mini.overlay) on a carrier board with a 2S battery.
+ *
+ *   - Servo headers S1..S8 on GPIO 4..11. S1..S8 are the servos 0..7
+ *     (R1 R2 L1 L2 R4 R3 L3 L4), the motors 1..8 of the web page.
+ *   - Battery voltage on GPIO3 (ADC1 channel 2) through a divider of
+ *     100 kOhm / 33 kOhm: 8.4 V at the battery are 2.08 V at the pin.
+ *
+ *   west build -b esp32s2_lolin_mini -- \
+ *       -DEXTRA_DTC_OVERLAY_FILE=boards/quadruped_power_v1.overlay
+ *
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
+#include <zephyr/dt-bindings/adc/adc.h>
+
+/ {
+	/* Enables the battery monitor (CONFIG_SESAME_BATTERY). */
+	vbat: vbat {
+		compatible = "voltage-divider";
+		io-channels = <&adc0 2>;
+		output-ohms = <33000>;
+		full-ohms = <133000>;
+	};
+};
+
+&ledc0_servos {
+	group1 {
+		pinmux = <LEDC_CH0_GPIO4>, <LEDC_CH1_GPIO5>,
+			 <LEDC_CH2_GPIO6>, <LEDC_CH3_GPIO7>,
+			 <LEDC_CH4_GPIO8>, <LEDC_CH5_GPIO9>,
+			 <LEDC_CH6_GPIO10>, <LEDC_CH7_GPIO11>;
+	};
+};
+
+&adc0 {
+	#address-cells = <1>;
+	#size-cells = <0>;
+	status = "okay";
+
+	channel@2 {
+		reg = <2>;
+		/* 12 dB attenuation: measures up to about 2.5 V */
+		zephyr,gain = "ADC_GAIN_1_4";
+		zephyr,reference = "ADC_REF_INTERNAL";
+		zephyr,acquisition-time = <ADC_ACQ_TIME_DEFAULT>;
+		zephyr,resolution = <12>;
+	};
+};

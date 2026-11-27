@@ -31,6 +31,7 @@ MSG_FITS(struct net_state_msg);
 MSG_FITS(struct wifi_scan_msg);
 MSG_FITS(struct info_text_msg);
 MSG_FITS(struct overlay_msg);
+MSG_FITS(struct battery_msg);
 
 static bool input_valid(const void *msg, size_t size)
 {
@@ -40,8 +41,9 @@ static bool input_valid(const void *msg, size_t size)
 
 	switch (in->type) {
 	case INPUT_MOTION:
+		/* Switching the servos off is up to the system alone. */
 		return in->action > MOTION_NONE && in->action < MOTION_ACTION_COUNT &&
-		       in->action != MOTION_SERVO;
+		       in->action != MOTION_SERVO && in->action != MOTION_OFF;
 	case INPUT_FACE:
 		return (unsigned int)in->face < FACE_COUNT;
 	case INPUT_SERVO:
@@ -128,3 +130,15 @@ ZBUS_CHAN_DEFINE(info_text_chan, struct info_text_msg, NULL, NULL, ZBUS_OBSERVER
 
 ZBUS_CHAN_DEFINE(overlay_chan, struct overlay_msg, NULL, NULL, ZBUS_OBSERVERS_EMPTY,
 		 ZBUS_MSG_INIT(.show = false));
+
+static bool battery_valid(const void *msg, size_t size)
+{
+	const struct battery_msg *battery = msg;
+
+	ARG_UNUSED(size);
+
+	return battery->level < BATTERY_LEVEL_COUNT;
+}
+
+ZBUS_CHAN_DEFINE(battery_chan, struct battery_msg, battery_valid, NULL, ZBUS_OBSERVERS_EMPTY,
+		 ZBUS_MSG_INIT(.millivolts = 0, .level = BATTERY_UNKNOWN));

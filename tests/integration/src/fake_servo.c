@@ -15,6 +15,7 @@
 static int angles[SERVO_COUNT];
 static int8_t trims[SERVO_COUNT];
 static int sets;
+static bool off;
 /* One bit per angle 0..180 that the servo was set to. */
 static ATOMIC_DEFINE(seen[SERVO_COUNT], 181);
 
@@ -30,10 +31,16 @@ void servo_set(enum servo_id id, int angle)
 		return;
 	}
 	angles[id] = angle;
+	off = false;
 	sets++;
 	if (angle >= 0 && angle <= 180) {
 		atomic_set_bit(seen[id], angle);
 	}
+}
+
+void servo_off(void)
+{
+	off = true;
 }
 
 void servo_set_subtrim(const int8_t subtrim[SERVO_COUNT])
@@ -50,6 +57,12 @@ void fake_servo_reset(void)
 		}
 	}
 	sets = 0;
+	off = false;
+}
+
+bool fake_servo_is_off(void)
+{
+	return off;
 }
 
 int fake_servo_angle(enum servo_id id)

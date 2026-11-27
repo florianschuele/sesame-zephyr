@@ -26,6 +26,8 @@ ZTEST(protocol, test_commands_of_the_original)
 		zassert_str_equal(motion_action_name(action), commands[i]);
 	}
 	zassert_equal(motion_action_from_name("stop"), MOTION_STOP);
+	zassert_true(motion_action_from_name("off") < MOTION_SERVO,
+		     "not a movement a client can ask for");
 }
 
 ZTEST(protocol, test_only_walking_is_continuous)

@@ -151,12 +151,14 @@ static int cmd_status(const struct shell *sh, size_t argc, char **argv)
 	struct face_state_msg face;
 	struct net_state_msg net;
 	struct settings_msg s;
+	struct battery_msg battery;
 
 	/* Read the state directly from the channels – no module has to be asked. */
 	zbus_chan_read(&motion_state_chan, &state, K_MSEC(100));
 	zbus_chan_read(&face_state_chan, &face, K_MSEC(100));
 	zbus_chan_read(&net_state_chan, &net, K_MSEC(100));
 	zbus_chan_read(&settings_chan, &s, K_MSEC(100));
+	zbus_chan_read(&battery_chan, &battery, K_MSEC(100));
 
 	shell_print(sh, "motion:      %s", motion_action_name(state.action));
 	shell_print(sh, "face:        %s", face_name(face.face));
@@ -167,6 +169,12 @@ static int cmd_status(const struct shell *sh, size_t argc, char **argv)
 			    net.sta_ip[1], net.sta_ip[2], net.sta_ip[3], net.rssi);
 	} else {
 		shell_print(sh, "network:     %s", net.connecting ? "connecting" : "-");
+	}
+	if (battery.millivolts != 0) {
+		shell_print(sh, "battery:     %u.%02u V (%s)", battery.millivolts / 1000,
+			    battery.millivolts % 1000 / 10, battery_level_name(battery.level));
+	} else {
+		shell_print(sh, "battery:     -");
 	}
 	shell_print(sh, "frame_delay: %u ms", s.frame_delay_ms);
 	shell_print(sh, "motor_delay: %u ms", s.motor_delay_ms);

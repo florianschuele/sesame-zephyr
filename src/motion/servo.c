@@ -67,6 +67,21 @@ void servo_set(enum servo_id id, int angle)
 	}
 }
 
+void servo_off(void)
+{
+	if (!ready) {
+		return;
+	}
+	for (int i = 0; i < SERVO_COUNT; i++) {
+		int err = pwm_set_pulse_dt(&pwms[i], 0);
+
+		if (err) {
+			LOG_WRN("Servo %d: pwm_set failed (%d)", i, err);
+		}
+	}
+	LOG_INF("Servos off");
+}
+
 #else /* no "servos" node: simulation */
 
 int servo_init(void)
@@ -81,6 +96,11 @@ void servo_set(enum servo_id id, int angle)
 	if (ready && (unsigned int)id < SERVO_COUNT) {
 		LOG_DBG("Servo %d -> %d°", id, CLAMP(angle + trim[id], 0, 180));
 	}
+}
+
+void servo_off(void)
+{
+	LOG_DBG("Servos off");
 }
 
 #endif

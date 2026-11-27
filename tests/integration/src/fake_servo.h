@@ -26,6 +26,9 @@ int fake_servo_sets(void);
 /* True if the servo was set to exactly this angle at any time since the reset. */
 bool fake_servo_saw(enum servo_id id, int angle);
 
+/* True if the servos were switched off and not set since. */
+bool fake_servo_is_off(void);
+
 /* True if the servos are in the stand pose of the original. */
 bool fake_servo_is_standing(void);
 

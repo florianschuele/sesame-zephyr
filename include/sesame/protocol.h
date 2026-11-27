@@ -35,10 +35,15 @@ enum servo_id {
 /* X(ID, "name", continuous)
  * continuous = runs until a different command arrives (e.g. walking).
  * All other movements are played once.
+ *
+ * Everything up to SERVO is not a movement of the original. OFF sits the
+ * robot down and switches the servos off; only the system asks for it,
+ * when the battery is empty.
  */
 #define MOTION_ACTION_LIST                                                                         \
 	X(NONE, "none", false)                                                                     \
 	X(STOP, "stop", false)                                                                     \
+	X(OFF, "off", false)                                                                       \
 	X(SERVO, "servo", false)                                                                   \
 	X(FORWARD, "forward", true)                                                                \
 	X(BACKWARD, "backward", true)                                                              \
@@ -213,6 +218,22 @@ struct wifi_scan_msg {
 	} ap[WIFI_SCAN_MAX];
 };
 
+/* ---- Battery --------------------------------------------------------- */
+
+enum battery_level {
+	BATTERY_UNKNOWN,  /* not measured, or no battery connected */
+	BATTERY_OK,
+	BATTERY_LOW,      /* charge soon */
+	BATTERY_CRITICAL, /* too low to move; stays until the restart */
+	BATTERY_LEVEL_COUNT,
+};
+
+/* battery_chan: Battery monitor -> everyone. */
+struct battery_msg {
+	uint16_t millivolts; /* smoothed, 0 = not measured */
+	uint8_t level;       /* enum battery_level */
+};
+
 /* ---- Display overlay ------------------------------------------------- */
 
 /* info_text_chan: System -> Display. Global state, read on demand. */
@@ -239,5 +260,8 @@ int face_from_name(const char *name); /* ignores case, < 0 for an unknown name *
 /* "R1".."L4" -> enum servo_id, < 0 for an unknown name */
 int servo_from_name(const char *name);
 uint8_t face_fps(enum face_id face);
+
+/* "-", "ok", "low", "empty" */
+const char *battery_level_name(enum battery_level level);
 
 #endif /* SESAME_PROTOCOL_H_ */

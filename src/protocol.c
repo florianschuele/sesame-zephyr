@@ -38,6 +38,18 @@ const char *motion_action_name(enum motion_action action)
 	return (unsigned int)action < MOTION_ACTION_COUNT ? action_names[action] : "?";
 }
 
+const char *battery_level_name(enum battery_level level)
+{
+	static const char *const names[BATTERY_LEVEL_COUNT] = {
+		[BATTERY_UNKNOWN] = "-",
+		[BATTERY_OK] = "ok",
+		[BATTERY_LOW] = "low",
+		[BATTERY_CRITICAL] = "empty",
+	};
+
+	return (unsigned int)level < BATTERY_LEVEL_COUNT ? names[level] : "?";
+}
+
 int motion_action_from_name(const char *name)
 {
 	for (int i = 0; i < MOTION_ACTION_COUNT; i++) {

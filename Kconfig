@@ -122,6 +122,49 @@ config SESAME_CAPTIVE_DNS_PORT
 	default 53
 	depends on SESAME_CAPTIVE_DNS
 
+config SESAME_BATTERY
+	bool "Battery monitor"
+	default y
+	depends on DT_HAS_VOLTAGE_DIVIDER_ENABLED
+	select ADC
+	help
+	  Measures the battery voltage through the voltage divider of the
+	  devicetree (compatible "voltage-divider"). A low battery is shown
+	  on the display; when it is empty the robot sits down and the
+	  servos are switched off until the restart.
+
+if SESAME_BATTERY
+
+config SESAME_BATTERY_LOW_MV
+	int "Battery voltage below which a warning is shown, in millivolts"
+	default 7000
+	help
+	  The default is about 10 % of a 2S lithium battery.
+
+config SESAME_BATTERY_CRITICAL_MV
+	int "Battery voltage below which the servos are switched off, in millivolts"
+	default 6600
+	help
+	  Has to be above the voltage at which the protection circuit of
+	  the battery cuts the power, otherwise the robot just drops.
+
+config SESAME_BATTERY_ABSENT_MV
+	int "Voltage below which no battery is connected, in millivolts"
+	default 3000
+	help
+	  The robot is then powered over USB, e.g. for flashing with the
+	  battery switched off. Nothing is shown and nothing is switched off.
+
+config SESAME_BATTERY_CAL_PERMILLE
+	int "Correction of the measured battery voltage, in 1/1000"
+	default 1000
+	help
+	  Compare "sesame status" with a multimeter at the battery:
+	  1000 * multimeter / status. Covers the tolerances of the divider
+	  and of the converter.
+
+endif # SESAME_BATTERY
+
 config SESAME_SHELL_LEGACY
 	bool "Serial commands of the original (rn wf, 0 90, all 90, st ...)"
 	default y

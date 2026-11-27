@@ -152,6 +152,11 @@ static void execute(const struct motion_msg *msg)
 	case MOTION_STOP:
 		/* Stop ends running movements via pose_step(). Nothing to do when idle. */
 		break;
+	case MOTION_OFF:
+		/* Sit down first, so the robot does not drop. */
+		pose_run(MOTION_REST);
+		servo_off();
+		break;
 	default:
 		pose_run(msg->action);
 		break;

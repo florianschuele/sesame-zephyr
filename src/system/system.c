@@ -14,6 +14,10 @@
  * until the first input arrives, and again right after a network was
  * joined through the web interface.
  *
+ * And it decides what a low battery means (battery_chan): a warning over
+ * the face, and when the battery is empty the robot sits down, the servos
+ * are switched off and movements are no longer carried out.
+ *
  * SPDX-License-Identifier: Apache-2.0
  */
 
@@ -30,6 +34,7 @@ LOG_MODULE_REGISTER(system, LOG_LEVEL_INF);
 ZBUS_MSG_SUBSCRIBER_DEFINE(system_sub);
 ZBUS_CHAN_ADD_OBS(input_chan, system_sub, 3);
 ZBUS_CHAN_ADD_OBS(net_state_chan, system_sub, 3);
+ZBUS_CHAN_ADD_OBS(battery_chan, system_sub, 3);
 
 #define PUB_TIMEOUT K_MSEC(100)
 
@@ -51,6 +56,13 @@ static bool first_input;  /* an input arrived, the info stays hidden */
 static bool info_showing;
 static bool info_available; /* the network module has reported an address */
 static struct net_state_msg net;
+static enum battery_level battery = BATTERY_UNKNOWN;
+
+/* The battery warning takes the place of the network information. */
+static bool battery_warning(void)
+{
+	return battery == BATTERY_LOW || battery == BATTERY_CRITICAL;
+}
 
 static void send_motion(enum motion_action action, uint8_t servo, int16_t angle)
 {
@@ -189,8 +201,13 @@ static void update_info_text(void)
 	const uint8_t *ap = net.ap_ip;
 	const uint8_t *sta = net.sta_ip;
 
-	/* Same wording as the original. */
-	if (net.sta_connected) {
+	if (battery == BATTERY_CRITICAL) {
+		snprintf(info.text, sizeof(info.text),
+			 "Battery empty  |  Servos are off  |  Charge the robot  |  ");
+	} else if (battery == BATTERY_LOW) {
+		snprintf(info.text, sizeof(info.text), "Battery low  |  Charge the robot  |  ");
+	} else if (net.sta_connected) {
+		/* Same wording as the original. */
 		snprintf(info.text, sizeof(info.text),
 			 "AP: " CONFIG_SESAME_AP_SSID " (%u.%u.%u.%u)  |  "
 			 "Network: %s (%u.%u.%u.%u) or " HOSTNAME ".local  |  ",
@@ -232,7 +249,32 @@ static void record_input(void)
 {
 	last_input_ms = k_uptime_get();
 	first_input = true;
-	if (info_showing) {
+	if (info_showing && !battery_warning()) {
+		send_overlay(false);
+	}
+}
+
+/* ---- Battery --------------------------------------------------------- */
+
+static void handle_battery(const struct battery_msg *msg)
+{
+	bool warned = battery_warning();
+
+	if (msg->level == battery) {
+		return; /* only the voltage changed */
+	}
+	battery = msg->level;
+	LOG_INF("Battery %s (%u mV)", battery_level_name(battery), msg->millivolts);
+
+	update_info_text();
+
+	if (battery == BATTERY_CRITICAL) {
+		send_motion(MOTION_OFF, 0, 0);
+	}
+	if (battery_warning() && !info_showing) {
+		send_overlay(true);
+	} else if (!battery_warning() && warned) {
+		/* The network information comes back by itself if it is due. */
 		send_overlay(false);
 	}
 }
@@ -258,6 +300,12 @@ static k_timeout_t next_timeout(void)
 
 static void handle_input(const struct input_msg *in)
 {
+	if (battery == BATTERY_CRITICAL &&
+	    (in->type == INPUT_MOTION || in->type == INPUT_SERVO)) {
+		LOG_WRN("Battery empty: not moving");
+		return;
+	}
+
 	switch (in->type) {
 	case INPUT_MOTION:
 		record_input();
@@ -288,6 +336,7 @@ static void system_thread(void *p1, void *p2, void *p3)
 	union {
 		struct input_msg input;
 		struct net_state_msg net;
+		struct battery_msg battery;
 	} msg;
 
 	load_settings();
@@ -304,6 +353,8 @@ static void system_thread(void *p1, void *p2, void *p3)
 			handle_input(&msg.input);
 		} else if (err == 0 && chan == &net_state_chan) {
 			handle_net(&msg.net);
+		} else if (err == 0 && chan == &battery_chan) {
+			handle_battery(&msg.battery);
 		}
 
 		if (!first_input && !info_showing && info_available &&

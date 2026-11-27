@@ -13,6 +13,7 @@ target_include_directories(app PRIVATE
   ${APP}/src/comm
   ${APP}/src/net
   ${APP}/src/display
+  ${APP}/src/power
 )
 
 target_sources(app PRIVATE
@@ -20,9 +21,11 @@ target_sources(app PRIVATE
   src/test_dns_reply.c
   src/test_overlay.c
   src/test_protocol.c
+  src/test_battery_level.c
 
   ${APP}/src/comm/http_util.c
   ${APP}/src/net/dns_reply.c
   ${APP}/src/display/overlay.c
   ${APP}/src/protocol.c
+  ${APP}/src/power/battery_level.c
 )

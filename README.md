@@ -21,6 +21,7 @@ Communication ──input_chan──▶ System ──motion_cmd_chan──▶ Mo
                 └─wifi_cmd_chan──▶ Network ──net_state_chan, wifi_scan_chan──▶ everyone
 Motion control ──motion_state_chan──▶ everyone
 Display ──face_state_chan──▶ everyone
+Battery monitor ──battery_chan──▶ everyone
 ```
 
 | Module | Folder | Thread | Purpose |
@@ -30,6 +31,7 @@ Display ──face_state_chan──▶ everyone
 | Display | `src/display` | Prio 7 | Faces, animations, blinking when idle, scrolling text |
 | Communication | `src/comm` | – | Shell commands and HTTP server |
 | Network | `src/net` | Prio 8 | Wi-Fi access point and station (simulated on the PC), scans, captive portal DNS |
+| Battery monitor | `src/power` | Prio 9 | Battery voltage and level, on boards with a voltage divider |
 
 Rules that keep the modules separate:
 
@@ -40,7 +42,8 @@ Rules that keep the modules separate:
 - Communication modules write robot commands only to `input_chan` and network requests only
   to `wifi_cmd_chan`. Everything they report is read from the state channels.
 - Only the system writes `motion_cmd_chan`, `settings_chan`, `info_text_chan` and
-  `overlay_chan`. Only the network module writes `net_state_chan` and `wifi_scan_chan`.
+  `overlay_chan`. Only the network module writes `net_state_chan` and `wifi_scan_chan`,
+  only the battery monitor writes `battery_chan`.
 - Validators on `input_chan`, `settings_chan` and `wifi_cmd_chan` reject invalid messages
   (`-ENOMSG`) before they reach an observer.
 - All threads use message subscribers, so no command gets lost.
@@ -80,6 +83,30 @@ stays on screen, just like there.
 The network information scrolls over the top of the face as in the original: 30 seconds
 after startup if nothing was sent to the robot, until the first command arrives, and again
 right after a network was joined through the web page.
+
+### Battery
+
+On a board with a voltage divider in the devicetree (compatible `voltage-divider`, so far
+the [Quadruped Power v1.0 board](#other-boards)) the battery voltage is measured every
+200 ms and smoothed over about two seconds, because it drops with every step.
+
+| Battery voltage (2S) | Level | What the robot does |
+|---|---|---|
+| 7.0 V and above | `ok` | – |
+| below 7.0 V | `low` | "Battery low" scrolls over the face until the voltage is back above 7.2 V |
+| below 6.6 V for 3 seconds | `empty` | sits down (rest pose), switches the servo pulses off and does not carry out movements any more; faces and settings still work |
+| below 3.0 V | `-` | no battery: powered over USB with the battery switched off, nothing happens |
+
+`empty` stays until the restart: without load the voltage of an empty battery recovers, and
+the robot would stand up only to drop again. The limits are `CONFIG_SESAME_BATTERY_LOW_MV`,
+`CONFIG_SESAME_BATTERY_CRITICAL_MV` and `CONFIG_SESAME_BATTERY_ABSENT_MV`.
+
+`sesame status` shows the voltage. Compare it once with a multimeter at the battery and
+correct the difference with `CONFIG_SESAME_BATTERY_CAL_PERMILLE` (1000 × multimeter / status).
+
+The system decides what a level means, not the battery monitor; the integration tests
+report the levels themselves, so this part runs on the PC as well. The HTTP interface is
+that of the original and does not report the battery.
 
 ### Network
 
@@ -177,11 +204,12 @@ runs everything that can be checked without a robot:
 | Pure functions: URL and JSON parsing, DNS responses, text over the face, name tables | `tests/unit` | ztest on `native_sim` |
 | System, motion and display working together over the channels, with recorded servos | `tests/integration` | ztest on `native_sim`, in simulated time: minutes of movement take a second |
 | HTTP interface against the behaviour of the original, including scanning and joining networks | `tools/check_http_api.py` | the application on `native_sim` |
+| Battery levels, and what the robot does when the battery runs low | `tests/unit`, `tests/integration` | ztest on `native_sim`, the test takes the place of the battery monitor |
 | What is remembered across restarts: settings, subtrim, the joined network | `tools/check_persistence.py` | the application on `native_sim`, restarted several times with the same storage file |
 
 The same runs on GitHub for every push to `main` and every pull request
-(`.github/workflows/ci.yml`), together with a build of the firmware for the S2 Mini and the
-three distro boards with warnings treated as errors. The firmware files are attached to
+(`.github/workflows/ci.yml`), together with a build of the firmware for the S2 Mini, the Quadruped
+Power board and the three distro boards with warnings treated as errors. The firmware files are attached to
 each run as artifacts. The Zephyr revision used there is pinned in `west.yml`.
 
 Separately:
@@ -198,12 +226,22 @@ python3 tools/check_http_api.py --no-motion http://192.168.4.1
 | Board of the original | Build for | Overlay |
 |---|---|---|
 | Lolin S2 Mini | `esp32s2_lolin_mini` | `boards/esp32s2_lolin_mini.overlay` |
+| – (S2 Mini on the [Quadruped Power v1.0 board](https://github.com/schuele-embedded/sesame-robot/tree/main/hardware/pcb)) | `esp32s2_lolin_mini` | additionally `-DEXTRA_DTC_OVERLAY_FILE=boards/quadruped_power_v1.overlay` |
 | Distro Board V3 (ESP32-S3) | `esp32s3_devkitc/esp32s3/procpu` | `boards/esp32s3_devkitc_procpu.overlay` |
 | Distro Board V2 (ESP32-S3) | `esp32s3_devkitc/esp32s3/procpu` | additionally `-DEXTRA_DTC_OVERLAY_FILE=boards/sesame_distro_v2.overlay` |
 | Distro Board V1 (ESP32) | `esp32_devkitc/esp32/procpu` | `boards/esp32_devkitc_procpu.overlay` |
 
 Only the S2 Mini has been run on hardware. The distro board overlays carry the pins of the
-original and compile, but are untested; the console is on UART0 of the generic board.
+original and compile, but are untested; the console is on UART0 of the generic board. The
+overlay of the Quadruped Power board compiles and is untested as well, including the
+measurement of the battery voltage.
+
+```sh
+# S2 Mini on the Quadruped Power v1.0 board
+west build -b esp32s2_lolin_mini -d build-qp -- \
+    -DEXTRA_DTC_OVERLAY_FILE=boards/quadruped_power_v1.overlay
+west flash -d build-qp
+```
 
 ## HTTP interface
 
@@ -284,6 +322,8 @@ Compared with `sesame-firmware-main.ino` at commit `449ad1e`. Deliberate differe
 - The text "Setting up WiFi..." at startup is not shown; the access point is up before the
   first face.
 - At most 16 networks are reported by a scan (the strongest ones).
+- With a battery monitor: when the battery is empty, movement commands are still answered
+  as usual but not carried out, see [Battery](#battery).
 
 ## Pins (S2 Mini, as in the original)
 
@@ -293,10 +333,19 @@ Compared with `sesame-firmware-main.ino` at commit `449ad1e`. Deliberate differe
 | OLED SDA / SCL | 33 / 35 |
 | Shell TX / RX | 16 / 17 |
 
+On the Quadruped Power v1.0 board:
+
+| Function | GPIO |
+|---|---|
+| Servo headers S1 … S8 = servos R1 R2 L1 L2 R4 R3 L3 L4 | 4 5 6 7 8 9 10 11 |
+| Battery voltage (divider 100 kΩ / 33 kΩ) | 3 |
+| OLED SDA / SCL | 33 / 35 |
+| Shell TX / RX | 16 / 17 |
+
 ## Memory
 
 The ESP32-S2 has about 290 KB of RAM for code that must run from RAM, data and stacks
-together. The firmware uses about 89 % of it; roughly 55 KB of that is the heap of the
+together. The firmware uses about 89 % of it (90 % with the battery monitor); roughly 55 KB of that is the heap of the
 Wi-Fi driver. What is left (about 31 KB) is not used.
 
 The stack sizes are estimates and have not been measured on the robot yet. To do that,
@@ -309,6 +358,8 @@ most of the RAM, but needs the devicetree of the board extended and a robot to t
 - Try Wi-Fi, captive portal, mDNS and the storage on the robot (so far built and checked
   on the PC only)
 - Measure the stacks on the robot
+- Try the Quadruped Power board: servo headers, battery voltage against a multimeter, the
+  limits under load
 - Shell on the USB port once Zephyr supports USB on the ESP32-S2
 
 ## License

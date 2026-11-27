@@ -12,6 +12,7 @@
  *   wifi_scan_chan     Network -> everyone          (scan results, read-only)
  *   info_text_chan     System -> Display            (text of the overlay, read-only)
  *   overlay_chan       System -> Display            (show/hide the overlay)
+ *   battery_chan       Battery monitor -> everyone  (voltage and level)
  *
  * Whoever subscribes to a channel registers itself in its own module with
  * ZBUS_CHAN_ADD_OBS(). channels.c therefore does not know a single module.
@@ -27,7 +28,7 @@
 
 ZBUS_CHAN_DECLARE(input_chan, motion_cmd_chan, motion_state_chan, face_chan, face_state_chan,
 		  settings_chan, wifi_cmd_chan, net_state_chan, wifi_scan_chan, info_text_chan,
-		  overlay_chan);
+		  overlay_chan, battery_chan);
 
 /* Limits checked by the settings_chan validator. They cover everything the
  * web interface of the original offers (frameDelay 1..1000, motorCurrentDelay

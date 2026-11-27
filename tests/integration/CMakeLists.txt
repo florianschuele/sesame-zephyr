@@ -23,6 +23,7 @@ target_sources(app PRIVATE
   src/test_2_settings.c
   src/test_3_motion.c
   src/test_4_display.c
+  src/test_5_battery.c
 
   ${APP}/src/channels.c
   ${APP}/src/protocol.c

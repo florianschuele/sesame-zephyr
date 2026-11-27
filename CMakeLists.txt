@@ -41,6 +41,12 @@ if(CONFIG_SESAME_HTTP)
   zephyr_linker_section(NAME http_resource_desc_sesame_http KVMA RAM_REGION GROUP RODATA_REGION)
 endif()
 
+# Battery monitor
+target_sources_ifdef(CONFIG_SESAME_BATTERY app PRIVATE
+  src/power/battery.c
+  src/power/battery_level.c
+)
+
 # Network
 target_sources_ifdef(CONFIG_SESAME_WIFI app PRIVATE src/net/wifi.c)
 target_sources_ifdef(CONFIG_SESAME_WIFI_SIM app PRIVATE src/net/wifi_sim.c)
